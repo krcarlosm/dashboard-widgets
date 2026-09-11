@@ -4,7 +4,7 @@ import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import { useDashboardStore } from '../store/dashboardStore';
 import { WidgetContainer } from './WidgetContainer';
-import { backgroundMap, CanvasPreset } from './themeGradients'; // Importa o mapa de gradientes
+import { backgroundMap } from './themeGradients'; // Importa o mapa de gradientes
 
 const ReactGridLayout = WidthProvider(RGL);
 
@@ -19,6 +19,7 @@ export const Canvas: React.FC = () => {
   const mainRef = useRef<HTMLElement>(null);
   const theme = useDashboardStore((state) => state.theme);
   const density = useDashboardStore((state) => state.density);
+  const activePreset = useDashboardStore((state) => state.canvasPreset);
 
 	// Como padrão para esta versão, definimos "default".
 	// Futuramente, você pode puxar activePreset direto do seu Zustand (ex: state.activePreset)
@@ -43,8 +44,6 @@ export const Canvas: React.FC = () => {
 	// 'indigo'
 	// 'fearOfTheDark'
 	// -----------------------------------
-  const activePreset: CanvasPreset = 'batman';
-
   const rowHeight = density === 'compact' ? 60 : 80;
   const gridMargin: [number, number] = density === 'compact' ? [6, 6] : [12, 12];
 
