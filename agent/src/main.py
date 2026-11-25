@@ -138,7 +138,7 @@ async def lifespan(app: FastAPI):
     logger.info("Agent encerrado")
 
 
-app = FastAPI(title="Dashboard Local Agent", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="Dashboard Local Agent", version="0.7.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

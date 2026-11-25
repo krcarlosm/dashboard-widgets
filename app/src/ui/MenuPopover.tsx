@@ -11,6 +11,7 @@ export function MenuPopover({
   onClose,
   label,
   width = 220,
+  align = 'end',
   children,
 }: {
   anchorRef: React.RefObject<HTMLElement>;
@@ -18,6 +19,8 @@ export function MenuPopover({
   onClose: () => void;
   label: string;
   width?: number;
+  /** `end` alinha a borda direita do menu à do botão; `start`, a esquerda. */
+  align?: 'start' | 'end';
   children: React.ReactNode;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -33,9 +36,10 @@ export function MenuPopover({
     const below = rect.bottom + 4;
     const fitsBelow = below + menuHeight <= window.innerHeight - 8;
     const top = !fitsBelow && rect.top - menuHeight - 4 > 8 ? rect.top - menuHeight - 4 : below;
-    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+    const preferred = align === 'start' ? rect.left : rect.right - width;
+    const left = Math.max(8, Math.min(preferred, window.innerWidth - width - 8));
     setPosition({ top, left });
-  }, [open, anchorRef, width, children]);
+  }, [open, anchorRef, width, align, children]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,21 +109,43 @@ export function MenuPopover({
 }
 
 /** Item clicável do menu. */
-export function MenuItem({ children, onSelect, title }: { children: React.ReactNode; onSelect: () => void; title?: string }) {
+export function MenuItem({
+  children,
+  onSelect,
+  title,
+  icon,
+  hint,
+  danger,
+  disabled,
+}: {
+  children: React.ReactNode;
+  onSelect: () => void;
+  title?: string;
+  icon?: React.ReactNode;
+  /** Texto curto à direita (ex.: atalho). */
+  hint?: string;
+  danger?: boolean;
+  disabled?: boolean;
+}) {
   return (
     <button
       type="button"
       role="menuitem"
       title={title}
       onClick={onSelect}
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
       style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
         textAlign: 'left',
         background: 'transparent',
         border: 'none',
         borderRadius: 'var(--radius-md)',
-        color: 'var(--app-text)',
+        color: disabled ? 'var(--app-muted)' : danger ? 'var(--app-danger)' : 'var(--app-text)',
         padding: '6px 8px',
-        cursor: 'pointer',
+        cursor: disabled ? 'not-allowed' : 'pointer',
         fontSize: 'var(--font-md)',
         overflow: 'hidden',
         textOverflow: 'ellipsis',
@@ -131,9 +157,25 @@ export function MenuItem({ children, onSelect, title }: { children: React.ReactN
       onFocus={(event) => (event.currentTarget.style.background = 'var(--app-surface-elevated)')}
       onBlur={(event) => (event.currentTarget.style.background = 'transparent')}
     >
-      {children}
+      {icon && <span style={{ display: 'inline-flex', flexShrink: 0 }}>{icon}</span>}
+      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{children}</span>
+      {hint && <span style={{ marginLeft: 'auto', fontSize: 'var(--font-xs)', color: 'var(--app-muted)', flexShrink: 0 }}>{hint}</span>}
     </button>
   );
+}
+
+/** Título de um grupo de itens (ex.: a aba dos destinos do "Enviar para…"). */
+export function MenuGroup({ children, color }: { children: React.ReactNode; color?: string }) {
+  return (
+    <div role="presentation" style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 8px 2px', fontSize: 'var(--font-xs)', fontWeight: 700, color: 'var(--app-muted)', flexShrink: 0 }}>
+      {color && <span aria-hidden="true" style={{ width: '7px', height: '7px', borderRadius: '50%', background: color, flexShrink: 0 }} />}
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{children}</span>
+    </div>
+  );
+}
+
+export function MenuSeparator() {
+  return <div role="separator" style={{ height: '1px', background: 'var(--app-border)', margin: '3px 2px', flexShrink: 0 }} />;
 }
 
 /** Texto informativo dentro do menu (vazio, carregando…). */

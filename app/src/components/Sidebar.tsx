@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useDashboardStore } from '../store/dashboardStore';
+import React, { useEffect, useMemo, useState } from 'react';
+import { instancesOfTab, useDashboardStore } from '../store/dashboardStore';
 import { defaultAgentClient } from '../sdk/agentClient';
 import { Plus, LayoutGrid, Sparkles, Search, User, Wrench, ChevronLeft, PanelLeft, Menu, FileText, CheckSquare, Clock3, Radio, Calculator, Code2, ArrowRightLeft, Divide, CalendarRange, Sparkles as SparklesIcon, RotateCcw, Bot, CheckCircle2, AlertCircle, FileCog, Download } from 'lucide-react';
 import { ProfileModal } from './ProfileModal';
@@ -26,7 +26,10 @@ type SidebarState = 'expanded' | 'compact' | 'collapsed';
 
 export const Sidebar: React.FC = () => {
   const registeredWidgets = useDashboardStore((state) => state.registeredWidgets);
-  const activeInstances = useDashboardStore((state) => state.activeInstances);
+  const allInstances = useDashboardStore((state) => state.activeInstances);
+  const activeTabId = useDashboardStore((state) => state.activeTabId);
+  // Contadores e "Adicionar" valem para a aba aberta.
+  const activeInstances = useMemo(() => instancesOfTab(allInstances, activeTabId), [allInstances, activeTabId]);
   const addWidgetToCanvas = useDashboardStore((state) => state.addWidgetToCanvas);
   const reorganizeLayouts = useDashboardStore((state) => state.reorganizeLayouts);
   const resetDashboard = useDashboardStore((state) => state.resetDashboard);
@@ -330,7 +333,7 @@ export const Sidebar: React.FC = () => {
           >
             {/* Active counter */}
             <div
-              title={`${totalActiveWidgets} widget(s) ativo(s)`}
+              title={`${totalActiveWidgets} widget(s) nesta aba`}
               style={{
                 width: '36px',
                 height: '24px',
@@ -537,7 +540,7 @@ export const Sidebar: React.FC = () => {
                 fontSize: '11px',
               }}
             >
-              <span style={{ color: 'var(--app-muted)' }}>Widgets no canvas</span>
+              <span style={{ color: 'var(--app-muted)' }}>Widgets nesta aba</span>
               <span
                 style={{
                   fontWeight: 700,
@@ -688,7 +691,7 @@ export const Sidebar: React.FC = () => {
                       <div style={{ marginTop: '2px' }}>
                         <button
                           onClick={() => addWidgetToCanvas(item.manifest.id)}
-                          title="Adicionar nova instância ao canvas"
+                          title="Adicionar nesta aba"
                           style={{
                             width: '100%',
                             background: 'var(--app-accent-strong)',

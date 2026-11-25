@@ -65,7 +65,13 @@ export const App: React.FC = () => {
   }, [appearanceStyle, theme]);
 
   // "Enviar para…": os destinos são as instâncias atuais do canvas.
-  useEffect(() => actionBus.setTargetsProvider(() => buildActionTargets(useDashboardStore.getState())), []);
+  // Com abas: destinos da mesma aba primeiro, e a aba que recebe algo ganha o ponto de "novidade".
+  useEffect(() => {
+    actionBus.setTargetsProvider(() => buildActionTargets(useDashboardStore.getState()));
+    actionBus.setTabResolver((instanceId) => useDashboardStore.getState().activeInstances.find((item) => item.instanceId === instanceId)?.tabId);
+    actionBus.setDeliveryListener((targetId) => useDashboardStore.getState().markTabNews(targetId));
+    return () => actionBus.setDeliveryListener(null);
+  }, []);
 
   // Backup automático diário (horário configurável no perfil; padrão 16:30).
   useEffect(() => startAutoBackupScheduler(defaultAgentClient), []);

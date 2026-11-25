@@ -1,9 +1,35 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Send } from 'lucide-react';
 import { Button, IconButton } from './index';
-import { MenuItem, MenuNote, MenuPopover } from './MenuPopover';
+import { MenuGroup, MenuItem, MenuNote, MenuPopover } from './MenuPopover';
 import { showToast } from './toast';
-import { sentNotice, type ActionKind, type ActionTarget, type WidgetActions, type WidgetMessage } from '../sdk/actions';
+import { sentNotice, type ActionKind, type ActionTarget, type TargetTab, type WidgetActions, type WidgetMessage } from '../sdk/actions';
+import { ACCENTS } from '../theme/tokens';
+
+interface TargetGroup {
+  key: string;
+  tab?: TargetTab;
+  sameTab: boolean;
+  targets: ActionTarget[];
+}
+
+/** Com mais de uma aba envolvida, agrupa os destinos por aba (a de quem envia primeiro). */
+export function groupByTab(targets: ActionTarget[]): TargetGroup[] {
+  const tabIds = new Set(targets.map((target) => target.tab?.id));
+  const hasOtherTab = targets.some((target) => target.sameTab === false);
+  if (tabIds.size < 2 && !hasOtherTab) return [{ key: 'all', sameTab: true, targets }];
+  const groups: TargetGroup[] = [];
+  for (const target of targets) {
+    const key = target.tab?.id ?? 'sem-aba';
+    let group = groups.find((item) => item.key === key);
+    if (!group) {
+      group = { key, tab: target.tab, sameTab: target.sameTab !== false, targets: [] };
+      groups.push(group);
+    }
+    group.targets.push(target);
+  }
+  return groups;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Botão "Enviar para…": lista as instâncias do canvas que aceitam o conteúdo e
@@ -91,10 +117,20 @@ export function SendToButton({ actions, kinds, build, label = 'Enviar para…', 
         {targets.length === 0 ? (
           <MenuNote>Nenhum widget no canvas recebe este conteúdo.</MenuNote>
         ) : (
-          targets.map((target) => (
-            <MenuItem key={target.instanceId} onSelect={() => void sendTo(target)}>
-              {target.title}
-            </MenuItem>
+          groupByTab(targets).map((group) => (
+            <React.Fragment key={group.key}>
+              {group.tab && (
+                <MenuGroup color={ACCENTS[group.tab.color as keyof typeof ACCENTS]?.base ?? group.tab.color}>
+                  {group.tab.title}
+                  {group.sameTab ? ' · esta aba' : ''}
+                </MenuGroup>
+              )}
+              {group.targets.map((target) => (
+                <MenuItem key={target.instanceId} onSelect={() => void sendTo(target)}>
+                  {target.title}
+                </MenuItem>
+              ))}
+            </React.Fragment>
           ))
         )}
       </MenuPopover>

@@ -13,8 +13,9 @@ O projeto consiste em um dashboard customizável, onde o usuário pode adicionar
 
 - **Canvas Modular Responsivo:** Layout flexível com persistência local via `IndexedDB` e `localStorage`.
 - **Coleção de Widgets Integrados:** Notas Rápidas, Pomodoro Multiferramenta, Lista de Tarefas, Gerador de Ruído, Snippets, Conversores de Unidades, Calculadora de Datas, Regra de Três, Memória Baú, Top 10 Arquivos da Semana, Conversor de Arquivos, Downloader de Vídeos e muito mais.
-- **Widgets que conversam entre si ("Enviar para…"):** mande um trecho das Anotações para a Lista de Tarefas ou o Kanban, um item do Baú para Anotações, Snippets, Tarefas ou o Downloader, um arquivo do Top 10 para as Anotações, um vídeo baixado para o Conversor. Tarefas enviadas entre a Lista de Tarefas e o Kanban ficam **vinculadas** (concluir, editar ou excluir de um lado reflete no outro), e o Timer registra o tempo de foco na tarefa escolhida.
+- **Widgets que conversam entre si ("Enviar para…"):** mande um trecho das Anotações para a Lista de Tarefas ou o Kanban, um item do Baú para Anotações, Snippets, Tarefas ou o Downloader, um arquivo do Top 10 para as Anotações, um vídeo baixado para o Conversor. Tarefas enviadas entre a Lista de Tarefas e o Kanban ficam **vinculadas** (concluir, editar ou excluir de um lado reflete no outro), e o Timer registra o tempo de foco na tarefa escolhida. O menu lista widgets de todas as abas, agrupados por aba; a aba que recebe algo ganha um ponto de novidade.
 - **Agente Local em Python:** Comunicação bidirecional via WebSocket para recursos do sistema operacional (captura de tela, área de transferência, indexação de arquivos, conversão de mídia com ffmpeg e downloads com yt-dlp). O Agente Python serve apenas para os widgets (aplicativos) que dependem de recursos do sistema operacional. Caso não queira usá-los, não precisa iniciá-lo.
+- **Abas no canvas:** organize os widgets em abas (ex.: Trabalho, Pessoal, Estudos), cada uma com nome, cor de destaque e combinação própria de widgets e layout. A barra de abas fica fixa no topo do canvas; troque com clique ou **Alt+1…9**, renomeie com duplo clique, arraste para reordenar e use o menu **⋯** (ou clique direito) para mudar a cor, duplicar, mover ou excluir. Widgets de abas ocultas continuam funcionando (timer, ruído, downloads).
 - **Temas e Personalização:** Suporte a modo Claro/Escuro, densidade de grid (Confortável/Compacto) e cores de acento personalizadas por instância de widget - quando você usa múltiplas instâncias do widget `Lista de Tarefas`, por exemplo, você pode mudar a cor de cada lista, ou ainda, mudar o título da lista, para que assim você possa localizar facilmente lista de tarefas distintas.
 
 ## 💾 Onde as informações ficam armazenadas
@@ -25,12 +26,15 @@ O dashboard utiliza dois mecanismos de persistência no navegador. Nenhum desses
 
 O perfil do dashboard é salvo no `localStorage` do navegador, na chave `dashboard_profile_v1`. Esse registro contém o manifesto do canvas, incluindo:
 
-- quais widgets estão ativos e a identificação de cada instância (`instanceId`);
+- as abas (`tabs`: id, nome e cor de destaque) e a aba aberta (`activeTabId`);
+- quais widgets estão ativos, a identificação de cada instância (`instanceId`) e a aba em que ela está (`tabId`);
 - o tipo de cada widget (`widgetId`);
 - a posição no grid (`x` e `y`), o tamanho (`w` e `h`) e o identificador usado pelo `react-grid-layout` (`i`);
 - o estado de bloqueio, a cor individual e as configurações leves de cada instância;
 - aparência global, como tema, densidade, cor de acento e plano de fundo do canvas;
-- versão do schema e datas de criação e atualização do perfil.
+- versão do schema (`schemaVersion`: 2 desde as abas) e datas de criação e atualização do perfil.
+
+**Migração para abas.** Um perfil antigo (schema 1, canvas único) é convertido automaticamente ao abrir: todo o canvas vira a aba "Aba 1", com a cor de acento que estava em uso e sem mudar o layout. Antes de regravar o perfil, uma cópia dele fica em `dashboard_profile_v1_pre_abas` e, assim que o agente responde, vira um **backup manual** completo na pasta de backups (a cópia local é apagada depois disso). Um aviso no topo do canvas explica a mudança até ser dispensado.
 
 Em resumo, o `localStorage` define a composição do canvas: quais blocos aparecem, onde ficam e qual é o seu tamanho. O grid possui 12 colunas; a altura é calculada conforme as linhas ocupadas pelos widgets.
 
@@ -79,7 +83,9 @@ A variável `DASHBOARD_BACKUP_DIR` substitui a pasta padrão. Nomes:
 
 Se o agente não estiver disponível, o backup manual usa o download do navegador como fallback.
 
-**Dados de widgets removidos.** Remover um widget do canvas não apaga o que ele guardou no IndexedDB, para que um widget removido por engano possa voltar. O menu de perfil lista esses dados em **Dados de widgets removidos**: **Restaurar** devolve o widget ao canvas com os dados; **Apagar** (ou **Apagar todos**) remove de vez, com confirmação.
+**Abas nos backups.** Backups e restaurações incluem as abas, a aba aberta e a aba de cada widget. Um backup antigo (sem abas) pode ser restaurado normalmente: ele é migrado para "Aba 1" ao abrir.
+
+**Dados de widgets removidos.** Excluir uma aba tira os widgets dela do canvas, mas os dados continuam nesta lista. Remover um widget do canvas não apaga o que ele guardou no IndexedDB, para que um widget removido por engano possa voltar. O menu de perfil lista esses dados em **Dados de widgets removidos**: **Restaurar** devolve o widget ao canvas com os dados; **Apagar** (ou **Apagar todos**) remove de vez, com confirmação.
 
 **Restauração.** A lista **Backups salvos** mostra os arquivos da pasta; **Restaurar** grava antes um backup manual do estado atual (ponto de segurança) e então substitui o canvas e os dados. **Importar arquivo** restaura um JSON de qualquer local. Ambos pedem confirmação.
 
@@ -225,8 +231,8 @@ Nenhum teste lê ou altera a área de transferência real, a pasta Inicializar o
 | Suíte | Comando | O que cobre |
 |---|---|---|
 | Agente (pytest) | `cd agent` → `pip install -r requirements-dev.txt` → `python -m pytest` | Segurança (token, origem, WebSocket), Baú, backups, autostart, Top 10 (Windows e Linux), Conversor e Downloader (fila, cancelamento, opções validadas; download real em servidor local) |
-| App (Vitest + Testing Library) | `cd app` → `npm test` | Cada widget, store do dashboard, storage, backup e restauração, barramento "Enviar para…" e fluxos entre widgets (`src/test/integration.test.tsx`) |
-| E2E (Playwright) | `cd app` → `npx playwright install firefox` (uma vez) → `npm run test:e2e` | Fluxos principais no motor Firefox, com agente isolado, incluindo tarefas vinculadas e arquivo do Conversor → Top 10 → Anotações |
+| App (Vitest + Testing Library) | `cd app` → `npm test` | Cada widget, store do dashboard, abas (migração, duplicar, excluir, barra de abas), storage, backup e restauração, barramento "Enviar para…" e fluxos entre widgets (`src/test/integration.test.tsx`) |
+| E2E (Playwright) | `cd app` → `npx playwright install firefox` (uma vez) → `npm run test:e2e` | Fluxos principais no motor Firefox, com agente isolado, incluindo abas (atalhos, migração com backup, envio entre abas), tarefas vinculadas e arquivo do Conversor → Top 10 → Anotações. O agente de teste não lê os arquivos recentes reais do usuário |
 
 Em máquinas que bloqueiam os navegadores não assinados do Playwright (comum em ambientes com políticas de segurança restritas), rode o E2E no Microsoft Edge instalado: `npm run test:e2e:edge`. O roteiro visual opcional `EXPLORE=1 npx playwright test explore` gera capturas de todos os widgets em `app/test-results/explore/`.
 

@@ -255,7 +255,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
                 </select>
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '11px', color: 'var(--app-muted)' }}>
-                Cor de acento
+                Cor de destaque da aba atual
                 <select
                   value={accentColor}
                   onChange={(event) => setAppearance({ accentColor: event.target.value as typeof accentColor })}

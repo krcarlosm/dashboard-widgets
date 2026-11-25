@@ -43,8 +43,18 @@ export interface MessageSource {
   title: string;
 }
 
+/** Aba em que o widget está (com abas, o "Enviar para…" agrupa os destinos por aba). */
+export interface TargetTab {
+  id: string;
+  title: string;
+  color: string;
+}
+
 export interface ActionTarget extends MessageSource {
   accepts: ActionKind[];
+  tab?: TargetTab;
+  /** Preenchido em `targets()`: o destino está na mesma aba de quem envia. */
+  sameTab?: boolean;
 }
 
 /** Tarefa exposta ao Pomodoro (`request(target, { type: 'tasks:list' })`). */
@@ -61,7 +71,7 @@ export type ReceiveHandler = (message: WidgetMessage, from: MessageSource) => vo
 export type RequestHandler = (query: WidgetQuery) => unknown;
 
 export interface WidgetActions {
-  /** Instâncias (exceto esta) que aceitam algum dos tipos, na ordem do canvas. */
+  /** Instâncias (exceto esta) que aceitam algum dos tipos: primeiro as da mesma aba, depois as outras abas em ordem. */
   targets(kinds: ActionKind | ActionKind[]): ActionTarget[];
   /** Entrega a mensagem; `queued` = o destino não está aberto e recebe ao abrir. */
   send(targetId: string, message: WidgetMessage): Promise<{ queued: boolean }>;
@@ -81,16 +91,34 @@ export const INBOX_KEY = '__inbox';
 const inboxId = (instanceId: string) => `${instanceId}:${INBOX_KEY}`;
 
 type TargetsProvider = () => ActionTarget[];
+type TabResolver = (instanceId: string) => string | undefined;
+type DeliveryListener = (targetId: string, message: WidgetMessage) => void;
+
+/** Conteúdo enviado pelo usuário (não as mensagens de sincronização entre tarefas). */
+export const isUserContent = (message: WidgetMessage): message is ActionPayload =>
+  message.kind === 'text' || message.kind === 'task' || message.kind === 'file' || message.kind === 'url';
 
 export class ActionBus {
   private receivers = new Map<string, ReceiveHandler>();
   private responders = new Map<string, RequestHandler>();
   private draining = new Map<string, Promise<void>>();
   private provider: TargetsProvider = () => [];
+  private tabOf: TabResolver = () => undefined;
+  private onDelivered: DeliveryListener | null = null;
 
   /** O App informa como listar as instâncias do canvas (vem do store). */
   setTargetsProvider(provider: TargetsProvider) {
     this.provider = provider;
+  }
+
+  /** Em que aba está cada instância (para listar primeiro os destinos da mesma aba). */
+  setTabResolver(resolver: TabResolver) {
+    this.tabOf = resolver;
+  }
+
+  /** Avisado a cada conteúdo enviado (marca a aba de destino com "novidade"). */
+  setDeliveryListener(listener: DeliveryListener | null) {
+    this.onDelivered = listener;
   }
 
   describe(instanceId: string): MessageSource {
@@ -100,11 +128,23 @@ export class ActionBus {
 
   targets(fromId: string, kinds: ActionKind | ActionKind[]): ActionTarget[] {
     const wanted = Array.isArray(kinds) ? kinds : [kinds];
-    return this.provider().filter((target) => target.instanceId !== fromId && target.accepts.some((kind) => wanted.includes(kind)));
+    const fromTab = this.tabOf(fromId);
+    const found = this.provider()
+      .filter((target) => target.instanceId !== fromId && target.accepts.some((kind) => wanted.includes(kind)))
+      .map((target) => ({ ...target, sameTab: !target.tab || target.tab.id === fromTab }));
+    // Mesma aba primeiro; o resto mantém a ordem das abas.
+    return [...found.filter((target) => target.sameTab), ...found.filter((target) => !target.sameTab)];
   }
 
   async send(fromId: string, targetId: string, message: WidgetMessage): Promise<{ queued: boolean }> {
     const from = this.describe(fromId);
+    if (isUserContent(message)) {
+      try {
+        this.onDelivered?.(targetId, message);
+      } catch (err) {
+        console.error('[ActionBus] Falha no aviso de entrega', err);
+      }
+    }
     const receiver = this.receivers.get(targetId);
     if (receiver) {
       await this.draining.get(targetId);
@@ -207,8 +247,9 @@ export function textToTasks(text: string): string[] {
 }
 
 /** Descrição curta de um envio, para avisos ("Enviado para Lista de Tarefas"). */
-export function sentNotice(target: MessageSource, queued: boolean): string {
-  return queued ? `Guardado para ${target.title}: aparece quando ele abrir.` : `Enviado para ${target.title}.`;
+export function sentNotice(target: MessageSource & Partial<Pick<ActionTarget, 'tab' | 'sameTab'>>, queued: boolean): string {
+  const name = target.tab && target.sameTab === false ? `${target.title} (aba ${target.tab.title})` : target.title;
+  return queued ? `Guardado para ${name}: aparece quando ele abrir.` : `Enviado para ${name}.`;
 }
 
 /** Tempo de foco: "25 min", "1 h 15 min". */

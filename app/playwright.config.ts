@@ -47,6 +47,10 @@ export default defineConfig({
         DASHBOARD_BACKUP_DIR: path.join(sandbox, 'backups'),
         DASHBOARD_AUTOSTART_DIR: path.join(sandbox, 'startup'),
         DASHBOARD_MEDIA_DIR: path.join(sandbox, 'media'),
+        // Top 10: o agente de teste não lê os arquivos recentes reais do usuário
+        // (pasta Recent do Windows / recently-used.xbel do Linux).
+        APPDATA: path.join(sandbox, 'appdata'),
+        XDG_DATA_HOME: path.join(sandbox, 'xdg-data'),
         // O teste do Downloader usa um servidor HTTP local; nunca passa por proxy.
         NO_PROXY: '127.0.0.1,localhost',
         no_proxy: '127.0.0.1,localhost',

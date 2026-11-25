@@ -14,8 +14,8 @@ const WIDGETS = [
 ];
 
 async function addWidget(page: Page, name: string) {
-  const card = page.locator('div').filter({ has: page.getByText(name, { exact: true }) }).filter({ has: page.getByTitle('Adicionar nova instância ao canvas') }).last();
-  await card.getByTitle('Adicionar nova instância ao canvas').click();
+  const card = page.locator('div').filter({ has: page.getByText(name, { exact: true }) }).filter({ has: page.getByTitle('Adicionar nesta aba') }).last();
+  await card.getByTitle('Adicionar nesta aba').click();
 }
 
 async function setAppearance(page: Page, button: string) {

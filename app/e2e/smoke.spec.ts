@@ -16,9 +16,9 @@ async function addWidget(page: Page, name: string) {
   const card = page
     .locator('div')
     .filter({ has: page.getByText(name, { exact: true }) })
-    .filter({ has: page.getByTitle('Adicionar nova instância ao canvas') })
+    .filter({ has: page.getByTitle('Adicionar nesta aba') })
     .last();
-  await card.getByTitle('Adicionar nova instância ao canvas').click();
+  await card.getByTitle('Adicionar nesta aba').click();
 }
 
 async function openApp(page: Page) {
@@ -134,7 +134,7 @@ test('seletores não transbordam em widgets estreitos', async ({ page }) => {
   );
   expect(overflowing).toEqual([]);
   // Rótulo escondido continua acessível pelo nome do botão.
-  await expect(page.getByRole('button', { name: 'Pink' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Rosa' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Crono' })).toBeVisible();
 });
 
@@ -256,4 +256,86 @@ test('arquivo gerado pelo Conversor entra no Top 10 e vai para as Anotações', 
   await page.getByTestId('top-file').filter({ has: topLink }).getByRole('button', { name: 'Enviar arquivo para…' }).click();
   await page.getByRole('menuitem', { name: 'Anotações Rápidas' }).click();
   await expect(page.getByPlaceholder('Escreva suas anotações aqui...')).toHaveValue(/\[📄 grafico_convertido\.webp\]\(<file:\/\/\/.+grafico_convertido\.webp>\)/);
+});
+
+test('abas: criar, renomear, widgets separados, Alt+número e manter após recarregar', async ({ page }) => {
+  await openApp(page);
+  await addWidget(page, 'Timer Multiferramenta');
+  await page.getByTitle('Iniciar').click();
+
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  const name = page.getByRole('textbox', { name: 'Nome da aba' });
+  await name.fill('Pessoal');
+  await name.press('Enter');
+  await expect(page.getByRole('tab', { name: /Pessoal/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('"Pessoal" está vazia')).toBeVisible();
+  await addWidget(page, 'Anotações Rápidas');
+  await expect(page.getByPlaceholder('Escreva suas anotações aqui...')).toBeVisible();
+  await expect(page.getByText(/^2[45]:\d\d$/)).toBeHidden();
+
+  // O timer da outra aba continua correndo enquanto ela está oculta.
+  await page.waitForTimeout(2500);
+  await page.keyboard.press('Alt+1');
+  await expect(page.getByRole('tab', { name: /Aba 1/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText(/^24:5\d$/)).toBeVisible();
+  await expect(page.getByPlaceholder('Escreva suas anotações aqui...')).toBeHidden();
+
+  await page.reload();
+  await expect(page.getByRole('tab')).toHaveText([/Aba 1\s*1/, /Pessoal\s*1/]);
+  await page.keyboard.press('Alt+2');
+  await expect(page.getByPlaceholder('Escreva suas anotações aqui...')).toBeVisible();
+});
+
+test('abas: perfil antigo vira "Aba 1" com backup manual antes', async ({ page }) => {
+  await openApp(page);
+  const before = backupFiles('manual-').length;
+  await page.evaluate(() => {
+    localStorage.setItem(
+      'dashboard_profile_v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        appearance: { theme: 'dark', density: 'comfortable', accentColor: 'violet', canvasPreset: 'default' },
+        widgets: [{ instanceId: 'todo-1', widgetId: 'todo', layout: { i: 'todo-1', x: 0, y: 0, w: 4, h: 6 }, config: {} }],
+      }),
+    );
+  });
+  await page.reload();
+  const notice = page.getByTestId('tabs-notice');
+  await expect(notice).toContainText('Seu canvas virou a aba "Aba 1"');
+  await expect(page.getByRole('tab', { name: /Aba 1/ })).toBeVisible();
+  await expect(page.getByPlaceholder('Adicionar nova tarefa...')).toBeVisible();
+  await expect(notice).toContainText('cópia de segurança foi salva na pasta de backups');
+  await expect.poll(() => backupFiles('manual-').length).toBe(before + 1);
+  const newest = backupFiles('manual-').sort().pop()!;
+  const backup = JSON.parse(fs.readFileSync(path.join(backupsDir(), newest), 'utf-8'));
+  expect(backup.profile.schemaVersion).toBe(1);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('dashboard_profile_v1')!).schemaVersion)).toBe(2);
+
+  await notice.getByRole('button', { name: 'Entendi' }).click();
+  await page.reload();
+  await expect(page.getByRole('tab', { name: /Aba 1/ })).toBeVisible();
+  await expect(page.getByTestId('tabs-notice')).toHaveCount(0);
+});
+
+test('abas: "Enviar para…" leva conteúdo para widget de outra aba', async ({ page }) => {
+  await openApp(page);
+  await addWidget(page, 'Lista de Tarefas');
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await page.getByRole('textbox', { name: 'Nome da aba' }).press('Enter');
+  await addWidget(page, 'Anotações Rápidas');
+  const notes = page.getByPlaceholder('Escreva suas anotações aqui...');
+  await notes.fill('Revisar orçamento');
+  await expect(page.getByTitle(/^Salvo às/)).toBeVisible();
+  await notes.selectText();
+  await page.getByRole('button', { name: 'Enviar seleção para…' }).click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toContainText('Aba 1');
+  await menu.getByRole('menuitem', { name: 'Lista de Tarefas' }).click();
+  await expect(page.getByText('Enviado para Lista de Tarefas (aba Aba 1).')).toBeVisible();
+  await expect(page.getByRole('tab', { name: /Aba 1/ }).getByRole('img', { name: 'Recebeu conteúdo novo' })).toBeVisible();
+  await page.getByRole('tab', { name: /Aba 1/ }).click();
+  await expect(page.getByRole('tabpanel').getByText('Revisar orçamento', { exact: true })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Recebeu conteúdo novo' })).toHaveCount(0);
 });
