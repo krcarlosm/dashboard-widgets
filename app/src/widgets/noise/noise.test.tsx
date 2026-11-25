@@ -59,26 +59,54 @@ describe('Gerador de Ruído', () => {
     const view = renderWidget(noiseWidget);
     await flush();
     await act(async () => { fireEvent.change(screen.getByRole('slider'), { target: { value: '20' } }); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Brown/ })); });
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Marrom' })); });
     expect(view.storage.data.get('volume')).toBe(20);
     expect(view.storage.data.get('noiseType')).toBe('brown');
   });
 
   it('temporizador desliga o som ao terminar', async () => {
-    renderWidget(noiseWidget);
+    const view = renderWidget(noiseWidget);
     await flush();
-    await act(async () => { fireEvent.click(screen.getByTitle('Configurações de Temporizador')); });
-    await act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '5 min' })); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Concluído/ })); });
+    await act(async () => { fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutos personalizados' }), { target: { value: '5' } }); });
+    expect(view.storage.data.get('isTimerEnabled')).toBe(true);
+    expect(view.storage.data.get('selectedMinutes')).toBe(5);
 
     await act(async () => { fireEvent.click(playButton()); });
-    expect(screen.getByText('05:00')).toBeInTheDocument();
+    expect(screen.getByText(/05:00/)).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    expect(screen.getByText('04:00')).toBeInTheDocument();
+    expect(screen.getByText(/04:00/)).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000 + 500); });
     expect(FakeAudioContext.instances[0].closed).toBe(true);
-    expect(screen.queryByText('00:00')).not.toBeInTheDocument();
+    expect(screen.queryByText(/00:00/)).not.toBeInTheDocument();
+  });
+
+  it('atalhos do temporizador e modo contínuo', async () => {
+    const view = renderWidget(noiseWidget);
+    await flush();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '30 min' })); });
+    expect(view.storage.data.get('selectedMinutes')).toBe(30);
+    expect(view.storage.data.get('isTimerEnabled')).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sem temporizador' })); });
+    expect(view.storage.data.get('isTimerEnabled')).toBe(false);
+  });
+
+  it('animação: pontilhado por padrão, troca e salva pelo menu', async () => {
+    const view = renderWidget(noiseWidget);
+    await flush();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Personalizar animação' })); });
+    expect(screen.getByRole('menuitem', { name: /Pontilhado/ }).querySelector('svg')).not.toBeNull(); // marcado
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Linhas/ })); });
+    expect(view.storage.data.get('visualizer')).toBe('lines');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Personalizar animação' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Nenhum/ })); });
+    expect(view.storage.data.get('visualizer')).toBe('none');
+  });
+
+  it('mostra os nomes dos tipos só quando há espaço', async () => {
+    renderWidget(noiseWidget, { width: 220 });
+    await flush();
+    expect(screen.getByRole('radio', { name: 'Rosa' })).toBeInTheDocument();
+    expect(screen.queryByText('Marrom')).not.toBeInTheDocument();
   });
 
   it('remover o widget com som tocando libera o áudio', async () => {

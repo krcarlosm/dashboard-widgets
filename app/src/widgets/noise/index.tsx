@@ -1,29 +1,46 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { WidgetDefinition, WidgetComponentProps } from '../../sdk/types';
-import { Volume2, VolumeX, Play, Pause, Settings, Timer, Clock, Check } from 'lucide-react';
-import { SegmentedControl } from '../../ui';
+import { Volume2, VolumeX, Play, Pause, Settings, Clock, Check } from 'lucide-react';
+import { IconButton } from '../../ui';
+import { MenuItem, MenuPopover } from '../../ui/MenuPopover';
+import { NoiseIcon, RadialVisualizer, TimerRing, type NoiseType, type VisualizerStyle } from './visuals';
 
-const PRESET_MINUTES = [5, 15, 30, 60];
+const PRESET_MINUTES = [15, 30, 60];
+const NOISE_TYPES: NoiseType[] = ['white', 'pink', 'brown'];
 
-type NoiseType = 'white' | 'brown' | 'pink';
+const NOISE_LABELS: Record<NoiseType, string> = { white: 'Branco', pink: 'Rosa', brown: 'Marrom' };
+const NOISE_HINTS: Record<NoiseType, string> = {
+  white: 'Branco: agudo, chiado uniforme',
+  pink: 'Rosa: equilibrado, lembra chuva',
+  brown: 'Marrom: grave, lembra cachoeira',
+};
+const VISUALIZER_LABELS: Record<VisualizerStyle, string> = { dots: 'Pontilhado', lines: 'Linhas', none: 'Nenhum' };
 
 const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
   const [noiseType, setNoiseType] = useState<NoiseType>('white');
   const [volume, setVolume] = useState<number>(50); // 0 to 100
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [visualizer, setVisualizer] = useState<VisualizerStyle>('dots');
+  const [showMenu, setShowMenu] = useState<boolean>(false);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   // Timer states
   const [isTimerEnabled, setIsTimerEnabled] = useState<boolean>(false);
   const [selectedMinutes, setSelectedMinutes] = useState<number>(15);
   const [customMinutesInput, setCustomMinutesInput] = useState<string>('10');
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const totalSecondsRef = useRef<number>(0);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const isStartingRef = useRef<boolean>(false);
   const timerIntervalRef = useRef<number | null>(null);
+
+  // Palco central: quadrado que cabe no espaço livre (medido).
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState<number>(0);
 
   // Load saved state
   useEffect(() => {
@@ -32,18 +49,31 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
       const savedVol = await context.storage.get<number>('volume', 50);
       const savedTimerEnabled = await context.storage.get<boolean>('isTimerEnabled', false);
       const savedMinutes = await context.storage.get<number>('selectedMinutes', 15);
+      const savedVisualizer = await context.storage.get<VisualizerStyle>('visualizer', 'dots');
 
-      setNoiseType(savedType || 'white');
+      setNoiseType(savedType && NOISE_TYPES.includes(savedType) ? savedType : 'white');
       setVolume(savedVol !== undefined ? savedVol : 50);
       setIsTimerEnabled(!!savedTimerEnabled);
       setSelectedMinutes(savedMinutes || 15);
-      // O campo "Customizado" volta com o último valor digitado (ou com o tempo salvo, se não for um dos atalhos).
+      setVisualizer(savedVisualizer && savedVisualizer in VISUALIZER_LABELS ? savedVisualizer : 'dots');
+      // O campo personalizado volta com o último valor digitado (ou com o tempo salvo, se não for um dos atalhos).
       const savedCustom = await context.storage.get<number>('customMinutes');
       const custom = savedCustom ?? (savedMinutes && !PRESET_MINUTES.includes(savedMinutes) ? savedMinutes : undefined);
       if (custom) setCustomMinutesInput(String(custom));
     }
     loadData();
   }, [context.storage]);
+
+  useLayoutEffect(() => {
+    const element = stageRef.current;
+    if (!element) return;
+    const measure = () => setStageSize(Math.floor(Math.min(element.clientWidth, element.clientHeight)));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // Clean up on unmount
   useEffect(() => {
@@ -108,11 +138,13 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     sourceNodeRef.current = null;
     gainNodeRef.current = null;
     audioCtxRef.current = null;
+    setAnalyser(null);
   };
 
   const startTimer = (durationMinutes: number) => {
     clearTimerInterval();
     const totalSecs = Math.max(1, Math.round(durationMinutes * 60));
+    totalSecondsRef.current = totalSecs;
     setRemainingSeconds(totalSecs);
 
     let secs = totalSecs;
@@ -128,7 +160,7 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     }, 1000);
   };
 
-  const startAudio = async (type: NoiseType, vol: number) => {
+  const startAudio = async (type: NoiseType, vol: number, timerOn = isTimerEnabled, minutes = selectedMinutes) => {
     if (isStartingRef.current) return;
     isStartingRef.current = true;
 
@@ -155,13 +187,20 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
       source.loop = true;
       source.connect(gainNode);
       gainNode.connect(ctx.destination);
+      // A animação lê o som antes do volume: o desenho não some com o volume baixo.
+      if (typeof ctx.createAnalyser === 'function') {
+        const node = ctx.createAnalyser();
+        node.fftSize = 2048;
+        source.connect(node);
+        setAnalyser(node);
+      }
       source.start(0);
       sourceNodeRef.current = source;
 
       setIsPlaying(true);
 
-      if (isTimerEnabled) {
-        startTimer(selectedMinutes);
+      if (timerOn) {
+        startTimer(minutes);
       } else {
         clearTimerInterval();
         setRemainingSeconds(null);
@@ -194,9 +233,9 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
       gain.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.2);
     } catch { /* ignore */ }
 
+    setIsPlaying(false);
     setTimeout(() => {
       cleanupAudio();
-      setIsPlaying(false);
     }, 220);
   };
 
@@ -209,6 +248,7 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
   };
 
   const handleTypeChange = async (type: NoiseType) => {
+    if (type === noiseType) return;
     setNoiseType(type);
     await context.storage.set('noiseType', type);
     if (isPlaying) {
@@ -228,35 +268,37 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     }
   };
 
-  const handleToggleTimer = async (enabled: boolean) => {
+  /** `null` = sem temporizador (contínuo); número = minutos. */
+  const chooseTimer = async (minutes: number | null) => {
+    const enabled = minutes !== null;
     setIsTimerEnabled(enabled);
     await context.storage.set('isTimerEnabled', enabled);
-
-    if (isPlaying) {
-      if (enabled) {
-        startTimer(selectedMinutes);
-      } else {
-        clearTimerInterval();
-        setRemainingSeconds(null);
-      }
+    if (minutes !== null) {
+      setSelectedMinutes(minutes);
+      await context.storage.set('selectedMinutes', minutes);
     }
-  };
-
-  const handleSelectMinutes = async (mins: number) => {
-    setSelectedMinutes(mins);
-    await context.storage.set('selectedMinutes', mins);
-    if (isPlaying && isTimerEnabled) {
-      startTimer(mins);
+    if (!isPlaying) return;
+    if (minutes !== null) {
+      startTimer(minutes);
+    } else {
+      clearTimerInterval();
+      setRemainingSeconds(null);
     }
   };
 
   const handleCustomMinutesChange = (val: string) => {
     setCustomMinutesInput(val);
     const parsed = parseInt(val, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      handleSelectMinutes(parsed);
+    if (!isNaN(parsed) && parsed > 0 && parsed <= 600) {
+      void chooseTimer(parsed);
       void context.storage.set('customMinutes', parsed);
     }
+  };
+
+  const chooseVisualizer = async (style: VisualizerStyle) => {
+    setVisualizer(style);
+    setShowMenu(false);
+    await context.storage.set('visualizer', style);
   };
 
   const formatTimerDisplay = (secs: number) => {
@@ -265,11 +307,25 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
-  const noiseLabels: Record<NoiseType, { emoji: string; label: string }> = {
-    white: { emoji: '⬜', label: 'White' },
-    brown: { emoji: '🟫', label: 'Brown' },
-    pink: { emoji: '🌸', label: 'Pink' },
-  };
+  // Compacto: só ícones nos tipos de ruído; expandido: ícone + nome.
+  const isExpanded = context.dimensions.width >= 300;
+  const playSize = stageSize > 0 && stageSize < 130 ? 42 : 52;
+  const ringRadius = playSize / 2 + 5;
+  const timerRunning = isPlaying && isTimerEnabled && remainingSeconds !== null;
+  const isCustomSelected = isTimerEnabled && !PRESET_MINUTES.includes(selectedMinutes);
+
+  const chipStyle = (on: boolean): React.CSSProperties => ({
+    background: on ? 'var(--widget-accent-soft)' : 'transparent',
+    color: on ? 'var(--widget-accent)' : 'var(--app-muted)',
+    border: `1px solid ${on ? 'var(--widget-accent-border)' : 'var(--app-border)'}`,
+    borderRadius: '999px',
+    padding: '1px 8px',
+    fontSize: '10px',
+    fontWeight: 600,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    lineHeight: '16px',
+  });
 
   return (
     <div
@@ -277,230 +333,176 @@ const NoiseWidget: React.FC<WidgetComponentProps> = ({ context }) => {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'space-between',
         color: 'var(--app-text)',
-        gap: '8px',
+        gap: '6px',
         fontSize: '12px',
         overflow: 'hidden',
         boxSizing: 'border-box',
       }}
     >
-      {/* Header Tabs + Settings Icon */}
-      <div style={{ display: 'flex', width: '100%', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <SegmentedControl
-            stretch
-            ariaLabel="Tipo de ruído"
-            value={noiseType}
-            onChange={(type) => void handleTypeChange(type)}
-            options={(['white', 'brown', 'pink'] as NoiseType[]).map((type) => ({ id: type, label: noiseLabels[type].label, icon: <span aria-hidden>{noiseLabels[type].emoji}</span> }))}
-          />
-        </div>
-
-        {/* Settings button */}
-        <button
-          onClick={() => setShowSettings(!showSettings)}
-          title="Configurações de Temporizador"
-          style={{
-            background: showSettings ? 'var(--widget-accent-soft)' : 'var(--app-surface-elevated)',
-            border: `1px solid ${showSettings ? 'var(--widget-accent)' : 'var(--app-surface-elevated)'}`,
-            color: showSettings ? 'var(--widget-accent)' : 'var(--app-muted)',
-            borderRadius: '8px',
-            width: '32px',
-            height: '32px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-            transition: 'all 0.2s',
-          }}
-        >
-          <Settings size={14} />
-        </button>
-      </div>
-
-      {showSettings ? (
-        /* Settings Panel View */
-        <div
-          style={{
-            width: '100%',
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            background: 'var(--app-surface-elevated)',
-            border: '1px solid var(--app-border)',
-            borderRadius: '8px',
-            padding: '10px',
-            gap: '8px',
-            fontSize: '11px',
-            boxSizing: 'border-box',
-          }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <label htmlFor={`${context.instanceId}-timer`} style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: 600, color: 'var(--app-text)' }}>
-                <Timer size={14} color="var(--widget-accent)" />
-                <span>Temporizador Automático</span>
-              </label>
-              <input
-                id={`${context.instanceId}-timer`}
-                type="checkbox"
-                checked={isTimerEnabled}
-                onChange={(e) => handleToggleTimer(e.target.checked)}
-                style={{ accentColor: 'var(--widget-accent)', cursor: 'pointer', width: '15px', height: '15px' }}
-              />
-            </div>
-
-            {isTimerEnabled ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '4px' }}>
-                <div style={{ fontSize: '10px', color: 'var(--app-muted)' }}>Duração pré-definida:</div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
-                  {PRESET_MINUTES.map((mins) => (
-                    <button
-                      key={mins}
-                      onClick={() => handleSelectMinutes(mins)}
-                      style={{
-                        background: selectedMinutes === mins ? 'var(--widget-accent-strong)' : 'var(--app-surface-elevated)',
-                        color: selectedMinutes === mins ? 'var(--app-on-accent)' : 'var(--app-muted)',
-                        border: `1px solid ${selectedMinutes === mins ? 'var(--widget-accent)' : 'var(--app-surface-elevated)'}`,
-                        borderRadius: '6px',
-                        padding: '5px 0',
-                        fontSize: '10px',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {mins} min
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px', fontSize: '11px', color: 'var(--app-text)' }}>
-                  <span>Customizado:</span>
-                  <input
-                    type="number"
-                    aria-label="Minutos personalizados"
-                    min="1"
-                    max="300"
-                    value={customMinutesInput}
-                    onChange={(e) => handleCustomMinutesChange(e.target.value)}
-                    style={{
-                      width: '50px',
-                      background: 'var(--app-input)',
-                      border: '1px solid var(--app-border)',
-                      borderRadius: '4px',
-                      color: 'var(--app-text)',
-                      padding: '3px 6px',
-                      fontSize: '11px',
-                      textAlign: 'center',
-                    }}
-                  />
-                  <span>minutos</span>
-                </div>
-              </div>
-            ) : (
-              <div style={{ fontSize: '11px', color: 'var(--app-muted-strong)', fontStyle: 'italic', paddingTop: '4px' }}>
-                Modo de reprodução contínua em loop infinito.
-              </div>
-            )}
-          </div>
-
-          <button
-            onClick={() => setShowSettings(false)}
-            style={{
-              width: '100%',
-              background: 'var(--widget-accent-strong)',
-              color: 'var(--app-on-accent)',
-              border: 'none',
-              borderRadius: '6px',
-              padding: '6px',
-              cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: '11px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '4px',
-            }}
-          >
-            <Check size={14} /> Concluído
-          </button>
-        </div>
-      ) : (
-        /* Main Player View */
-        <>
-          {/* Central Play/Pause Button & Timer Counter */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '6px', flex: 1 }}>
-            <button
-              onClick={togglePlay}
-              aria-label={isPlaying ? 'Pausar ruído' : 'Tocar ruído'}
-              title={isPlaying ? 'Pausar ruído' : 'Tocar ruído'}
-              style={{
-                width: '68px',
-                height: '68px',
-                borderRadius: '50%',
-                background: isPlaying
-                  ? 'linear-gradient(135deg, var(--widget-accent-strong), var(--widget-accent))'
-                  : 'var(--widget-accent-soft)',
-                border: isPlaying ? 'none' : '1px solid var(--widget-accent-border)',
-                color: isPlaying ? 'var(--app-on-accent)' : 'var(--widget-accent)',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: isPlaying ? '0 0 24px var(--widget-accent-border)' : 'none',
-                transition: 'all 0.3s ease',
-              }}
-            >
-              {isPlaying ? <Pause size={30} /> : <Play size={30} style={{ marginLeft: '4px' }} />}
-            </button>
-
-            {isPlaying && isTimerEnabled && remainingSeconds !== null && (
-              <div
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: '6px' }}>
+        {/* Tipos de ruído */}
+        <div role="radiogroup" aria-label="Tipo de ruído" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '4px', flexShrink: 0 }}>
+          {NOISE_TYPES.map((type) => {
+            const on = noiseType === type;
+            return (
+              <button
+                key={type}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-label={NOISE_LABELS[type]}
+                title={NOISE_HINTS[type]}
+                onClick={() => void handleTypeChange(type)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
+                  gap: '6px',
+                  padding: isExpanded ? '5px 8px' : '6px',
+                  borderRadius: 'var(--radius-md)',
+                  border: `1px solid ${on ? 'var(--widget-accent-border)' : 'var(--app-border)'}`,
+                  background: on ? 'var(--widget-accent-soft)' : 'transparent',
+                  color: on ? 'var(--widget-accent)' : 'var(--app-muted)',
+                  cursor: 'pointer',
                   fontSize: '11px',
-                  fontWeight: 700,
-                  color: 'var(--widget-accent)',
-                  background: 'var(--widget-accent-soft)',
-                  border: '1px solid var(--widget-accent-border)',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
+                  fontWeight: 600,
+                  fontFamily: 'inherit',
                 }}
               >
-                <Clock size={11} />
-                <span>{formatTimerDisplay(remainingSeconds)}</span>
-              </div>
+                <NoiseIcon type={type} size={14} />
+                {isExpanded && <span>{NOISE_LABELS[type]}</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Palco: animação + temporizador + Play */}
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
+          <div ref={stageRef} style={{ flex: 1, minHeight: 0, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ position: 'relative', width: stageSize || 'auto', height: stageSize || 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <RadialVisualizer analyser={analyser} playing={isPlaying} style={visualizer} size={stageSize} innerRadius={ringRadius + 3} />
+              {timerRunning && stageSize > 0 && (
+                <TimerRing size={stageSize} radius={ringRadius} fraction={remainingSeconds! / (totalSecondsRef.current || 1)} />
+              )}
+              <button
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'Pausar ruído' : 'Tocar ruído'}
+                title={isPlaying ? 'Pausar ruído' : 'Tocar ruído'}
+                style={{
+                  position: 'relative',
+                  width: `${playSize}px`,
+                  height: `${playSize}px`,
+                  borderRadius: '50%',
+                  background: isPlaying ? 'var(--widget-accent-strong)' : 'var(--widget-accent-soft)',
+                  border: isPlaying ? 'none' : '1px solid var(--widget-accent-border)',
+                  color: isPlaying ? 'var(--app-on-accent)' : 'var(--widget-accent)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  transition: 'background 0.3s ease',
+                  flexShrink: 0,
+                }}
+              >
+                {isPlaying ? <Pause size={playSize * 0.42} /> : <Play size={playSize * 0.42} style={{ marginLeft: '3px' }} />}
+              </button>
+            </div>
+          </div>
+          <div style={{ fontSize: '10px', color: 'var(--app-muted)', whiteSpace: 'nowrap', minHeight: '14px' }}>
+            {NOISE_LABELS[noiseType]}
+            {timerRunning && (
+              <span style={{ color: 'var(--widget-accent)', fontWeight: 700 }}> · {formatTimerDisplay(remainingSeconds!)}</span>
             )}
           </div>
+        </div>
 
-          {/* Volume Slider */}
-          <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-            {volume === 0 ? <VolumeX size={15} color="var(--app-muted)" /> : <Volume2 size={15} color="var(--widget-accent)" />}
-            <input
-              type="range"
-              aria-label="Volume"
-              min="0"
-              max="100"
-              value={volume}
-              onChange={handleVolumeChange}
-              style={{
-                flex: 1,
-                accentColor: 'var(--widget-accent)',
-                cursor: 'pointer',
-              }}
-            />
-            <span style={{ width: '28px', textAlign: 'right', fontSize: '11px', color: 'var(--app-muted)' }}>
-              {volume}%
-            </span>
-          </div>
-        </>
-      )}
+        {/* Volume vertical */}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '4px', flexShrink: 0, minHeight: 0 }}>
+          {volume === 0 ? <VolumeX size={14} color="var(--app-muted)" /> : <Volume2 size={14} color="var(--widget-accent)" />}
+          <input
+            type="range"
+            aria-label="Volume"
+            aria-orientation="vertical"
+            min="0"
+            max="100"
+            value={volume}
+            onChange={handleVolumeChange}
+            {...({ orient: 'vertical' } as Record<string, string>)}
+            style={{
+              writingMode: 'vertical-lr',
+              direction: 'rtl',
+              width: '18px',
+              flex: 1,
+              maxHeight: '140px',
+              minHeight: '40px',
+              accentColor: 'var(--widget-accent)',
+              cursor: 'pointer',
+              margin: 0,
+            }}
+          />
+          <span style={{ fontSize: '10px', color: 'var(--app-muted)' }}>{volume}%</span>
+        </div>
+      </div>
+
+      {/* Rodapé: temporizador + personalização */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', justifyContent: 'center', flexShrink: 0 }}>
+        <Clock size={12} color="var(--app-muted)" aria-hidden />
+        <button type="button" aria-pressed={!isTimerEnabled} title="Contínuo, sem temporizador" aria-label="Sem temporizador" onClick={() => void chooseTimer(null)} style={chipStyle(!isTimerEnabled)}>
+          ∞
+        </button>
+        {PRESET_MINUTES.map((mins) => (
+          <button
+            key={mins}
+            type="button"
+            aria-pressed={isTimerEnabled && selectedMinutes === mins}
+            aria-label={`${mins} min`}
+            title={`Desligar após ${mins} minutos`}
+            onClick={() => void chooseTimer(mins)}
+            style={chipStyle(isTimerEnabled && selectedMinutes === mins)}
+          >
+            {mins}
+          </button>
+        ))}
+        <input
+          type="number"
+          aria-label="Minutos personalizados"
+          title="Minutos personalizados"
+          min="1"
+          max="600"
+          value={customMinutesInput}
+          onChange={(e) => handleCustomMinutesChange(e.target.value)}
+          onFocus={() => {
+            const parsed = parseInt(customMinutesInput, 10);
+            if (!isCustomSelected && parsed > 0) void chooseTimer(parsed);
+          }}
+          style={{
+            ...chipStyle(isCustomSelected),
+            width: '44px',
+            padding: '1px 4px',
+            textAlign: 'center',
+            fontFamily: 'inherit',
+            cursor: 'text',
+          }}
+        />
+        <IconButton
+          ref={menuButtonRef}
+          label="Personalizar animação"
+          icon={<Settings size={12} />}
+          active={showMenu}
+          onClick={() => setShowMenu((open) => !open)}
+          style={{ marginLeft: '2px' }}
+        />
+        <MenuPopover anchorRef={menuButtonRef} open={showMenu} onClose={() => setShowMenu(false)} label="Animação" width={170}>
+          {(Object.keys(VISUALIZER_LABELS) as VisualizerStyle[]).map((style) => (
+            <MenuItem key={style} onSelect={() => void chooseVisualizer(style)}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ width: '12px', display: 'inline-flex' }}>{visualizer === style && <Check size={12} />}</span>
+                {VISUALIZER_LABELS[style]}
+              </span>
+            </MenuItem>
+          ))}
+        </MenuPopover>
+      </div>
     </div>
   );
 };
@@ -509,8 +511,8 @@ export const noiseWidget: WidgetDefinition = {
   manifest: {
     id: 'noise',
     name: 'Gerador de Ruído',
-    version: '1.3.1',
-    description: 'Sintetizador procedural de ruído branco, marrom e rosa com temporizador programável.',
+    version: '1.4.0',
+    description: 'Ruído branco, rosa e marrom com animação radial do som, volume vertical e temporizador.',
     icon: 'Radio',
     author: 'Dashboard Core',
     status: 'stable',
@@ -521,5 +523,3 @@ export const noiseWidget: WidgetDefinition = {
   },
   component: NoiseWidget,
 };
-
-

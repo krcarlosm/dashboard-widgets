@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { WidgetDefinition, WidgetComponentProps } from '../../sdk/types';
-import { FileText, Save, Clock, Copy, Check, Type, PenTool, BookOpen, X } from 'lucide-react';
-import { Button, SegmentedControl } from '../../ui';
+import { FileText, Save, Clock, Copy, Check, Type, PenTool, BookOpen, X, Languages, Settings } from 'lucide-react';
+import { Button, IconButton, SegmentedControl } from '../../ui';
+import { MenuItem, MenuPopover } from '../../ui/MenuPopover';
+import { TranslationPanel, TranslatorSettings, useTranslator, type TranslateTarget } from './translator';
 import { SendToButton } from '../../ui/SendTo';
 import { showToast } from '../../ui/toast';
 import { useActionReceiver } from '../../sdk/actions';
@@ -56,6 +58,14 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
   // Conteúdo mais recente (inclusive antes do próximo render), usado ao receber envios.
   const contentRef = useRef('');
   const selectionRef = useRef('');
+  // Posição da seleção no modo Texto (para substituir o trecho pela tradução).
+  const selectionRangeRef = useRef<{ start: number; end: number } | null>(null);
+  const translator = useTranslator(context);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [showTranslatorSettings, setShowTranslatorSettings] = useState(false);
+  const translateButtonRef = useRef<HTMLButtonElement>(null);
+  // Trecho traduzido (para "Substituir").
+  const translatedSourceRef = useRef<{ text: string; range: { start: number; end: number } | null } | null>(null);
 
   // Load saved notes on mount
   useEffect(() => {
@@ -223,6 +233,16 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     await persist('');
   };
 
+  /** Troca o conteúdo por fora do editor (envios, tradução) e grava na hora. */
+  const applyExternalContent = async (next: string) => {
+    cancelPendingSave();
+    contentRef.current = next;
+    setContent(next);
+    setExternalRevision((value) => value + 1);
+    setIsSaving(true);
+    await persist(next);
+  };
+
   // ── Integração: textos do Baú/Todo e links de arquivo do Top 10/Downloader ──
   useActionReceiver(
     context.actions,
@@ -233,27 +253,58 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
       if (!block.trim()) return;
       // Grava antes o que está sendo digitado, para não perder nada.
       pendingSaveRef.current?.();
-      const next = appendBlock(contentRef.current, block);
-      contentRef.current = next;
-      setContent(next);
-      setExternalRevision((value) => value + 1);
-      setIsSaving(true);
-      await persist(next);
+      await applyExternalContent(appendBlock(contentRef.current, block));
     },
     isLoaded,
   );
 
   /** Guarda o trecho selecionado no modo atual (chamado antes de o clique tirar o foco). */
   const captureSelection = () => {
+    selectionRangeRef.current = null;
     if (mode === 'plain') {
       const area = textareaRef.current;
       selectionRef.current = area ? area.value.slice(area.selectionStart, area.selectionEnd) : '';
+      if (area && area.selectionEnd > area.selectionStart) selectionRangeRef.current = { start: area.selectionStart, end: area.selectionEnd };
       return;
     }
     const container = mode === 'rich' ? richRef.current : markdownRef.current;
     const selection = window.getSelection();
     selectionRef.current = selection && container && selection.anchorNode && container.contains(selection.anchorNode) ? selection.toString() : '';
   };
+
+  // ── Tradutor (LM Studio via agente) ──
+  const startTranslation = (target: TranslateTarget) => {
+    setShowTranslateMenu(false);
+    pendingSaveRef.current?.();
+    const selected = selectionRef.current.trim();
+    translatedSourceRef.current = { text: selected ? selectionRef.current : contentRef.current, range: selected ? selectionRangeRef.current : null };
+    void translator.translate(selected || contentRef.current, target, Boolean(selected));
+  };
+
+  const insertTranslation = (text: string) => {
+    pendingSaveRef.current?.();
+    void applyExternalContent(appendBlock(contentRef.current, text));
+    translator.close();
+  };
+
+  /** Substituir: a anotação toda, ou o trecho traduzido se ele ainda estiver lá. */
+  const replaceTranslation = (() => {
+    const source = translatedSourceRef.current;
+    if (!translator.state || !source) return null;
+    const replaceWith = (next: string) => {
+      void applyExternalContent(next);
+      translator.close();
+    };
+    if (!translator.state.fromSelection) return (text: string) => replaceWith(text);
+    const current = contentRef.current;
+    const { range } = source;
+    if (range && current.slice(range.start, range.end) === source.text) {
+      return (text: string) => replaceWith(current.slice(0, range.start) + text + current.slice(range.end));
+    }
+    const index = current.indexOf(source.text);
+    if (index < 0) return null;
+    return (text: string) => replaceWith(current.slice(0, index) + text + current.slice(index + source.text.length));
+  })();
 
   const openFileLink = async (href: string) => {
     try {
@@ -291,19 +342,45 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
         color: 'var(--app-text)',
       }}
     >
-      <SegmentedControl
-        ariaLabel="Modo de edição"
-        compact={isCompact}
-        value={mode}
-        onChange={(next) => void handleModeChange(next)}
-        options={[
-          { id: 'plain', label: 'Texto', icon: <Type size={11} /> },
-          { id: 'rich', label: 'Rich', icon: <PenTool size={11} /> },
-          { id: 'markdown', label: 'Markdown', icon: <BookOpen size={11} /> },
-        ]}
-      />
+      {/* Topo: modo de edição à esquerda, status de salvamento à direita */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+        <div style={{ flex: '0 1 auto', minWidth: 0 }}>
+          <SegmentedControl
+            ariaLabel="Modo de edição"
+            compact={isCompact}
+            value={mode}
+            onChange={(next) => void handleModeChange(next)}
+            options={[
+              { id: 'plain', label: 'Texto', icon: <Type size={11} /> },
+              { id: 'rich', label: 'Rich', icon: <PenTool size={11} /> },
+              { id: 'markdown', label: 'Markdown', icon: <BookOpen size={11} /> },
+            ]}
+          />
+        </div>
+        <div
+          title={isSaving ? 'Salvando...' : lastSaved ? `Salvo às ${lastSaved}` : undefined}
+          style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0, justifyContent: 'flex-end', whiteSpace: 'nowrap', fontSize: '11px', color: 'var(--app-muted)', overflow: 'hidden' }}
+        >
+          {isSaving ? (
+            <>
+              <Save size={12} color="var(--widget-accent)" style={{ flexShrink: 0 }} />
+              {!isCompact && <span style={{ color: 'var(--widget-accent)', overflow: 'hidden', textOverflow: 'ellipsis' }}>Salvando...</span>}
+            </>
+          ) : (
+            lastSaved && (
+              <>
+                <Clock size={12} color="var(--app-success)" style={{ flexShrink: 0 }} />
+                {!isCompact && <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Salvo às {lastSaved}</span>}
+              </>
+            )
+          )}
+        </div>
+      </div>
 
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
+      <div style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: '60px' }}>
+        {showTranslatorSettings && (
+          <TranslatorSettings context={context} config={translator.config} onSave={translator.saveConfig} onClose={() => setShowTranslatorSettings(false)} />
+        )}
         {mode === 'markdown' ? (
           <div ref={markdownRef} className="notes-markdown" onDoubleClick={() => handleModeChange('plain')} style={editorBoxStyle}>
             {content ? (
@@ -362,6 +439,10 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
         )}
       </div>
 
+      {translator.state && (
+        <TranslationPanel state={translator.state} onClose={translator.close} onInsert={insertTranslation} onReplace={replaceTranslation} />
+      )}
+
       <div
         style={{
           display: 'flex',
@@ -374,33 +455,36 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
         }}
       >
         {/* Left: char count */}
-        <div title={`${content.length} caracteres`} style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-          <FileText size={12} color="var(--widget-accent)" />
-          <span>{isCompact ? content.length : `${content.length} caracteres`}</span>
+        <div title={`${content.length} caracteres`} style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden' }}>
+          <FileText size={12} color="var(--widget-accent)" style={{ flexShrink: 0 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{isCompact ? content.length : `${content.length} caracteres`}</span>
         </div>
 
-        {/* Center: save status */}
-        <div
-          title={isSaving ? 'Salvando...' : lastSaved ? `Salvo às ${lastSaved}` : undefined}
-          style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0, justifyContent: 'center', whiteSpace: 'nowrap' }}
-        >
-          {isSaving ? (
-            <>
-              <Save size={12} color="var(--widget-accent)" />
-              {!isCompact && <span style={{ color: 'var(--widget-accent)' }}>Salvando...</span>}
-            </>
-          ) : (
-            lastSaved && (
-              <>
-                <Clock size={12} color="var(--app-success)" />
-                {!isCompact && <span style={{ color: 'var(--app-muted)' }}>Salvo às {lastSaved}</span>}
-              </>
-            )
-          )}
-        </div>
-
-        {/* Right: send + clear + copy buttons */}
+        {/* Right: translate + send + clear + copy buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          <IconButton
+            ref={translateButtonRef}
+            label="Traduzir (seleção ou anotação)"
+            icon={<Languages size={12} />}
+            active={showTranslateMenu || translator.state?.status === 'loading'}
+            onMouseDown={captureSelection}
+            onClick={() => setShowTranslateMenu((open) => !open)}
+          />
+          <MenuPopover anchorRef={translateButtonRef} open={showTranslateMenu} onClose={() => setShowTranslateMenu(false)} label={selectionRef.current.trim() ? 'Traduzir a seleção' : 'Traduzir a anotação'} width={210}>
+            <MenuItem onSelect={() => startTranslation('en')}>Para inglês (EN)</MenuItem>
+            <MenuItem onSelect={() => startTranslation('pt')}>Para português (PT-BR)</MenuItem>
+            <MenuItem onSelect={() => startTranslation('auto')}>Detectar o idioma</MenuItem>
+            <MenuItem
+              onSelect={() => {
+                setShowTranslateMenu(false);
+                setShowTranslatorSettings(true);
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Settings size={12} /> Configurações do tradutor…
+              </span>
+            </MenuItem>
+          </MenuPopover>
           <SendToButton
             actions={context.actions}
             kinds={['text']}
@@ -443,8 +527,8 @@ export const notesWidget: WidgetDefinition = {
   manifest: {
     id: 'notes',
     name: 'Anotações Rápidas',
-    version: '1.3.0',
-    description: 'Bloco de notas em Markdown com modos Texto, Rich e visualização; recebe textos e links de arquivos e envia trechos para tarefas.',
+    version: '1.4.0',
+    description: 'Bloco de notas em Markdown com modos Texto, Rich e visualização; tradutor PT-BR ⇄ EN local (LM Studio); recebe textos e links de arquivos e envia trechos para tarefas.',
     icon: 'FileText',
     author: 'Dashboard Core',
     status: 'stable',

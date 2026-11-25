@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { WidgetDefinition, WidgetComponentProps } from '../../sdk/types';
 import { Copy, Check, Calendar } from 'lucide-react';
-import { Button, EmptyState, FieldLabel, Input, ListItem, SegmentedControl } from '../../ui';
+import { EmptyState, FieldLabel, IconButton, Input, ListItem, SegmentedControl } from '../../ui';
 
 type ResultUnit = 'days' | 'weeks' | 'months' | 'years' | 'all';
 
@@ -80,10 +80,27 @@ const DateCalcWidget: React.FC<WidgetComponentProps> = ({ context }) => {
   const startId = `${context.instanceId}-data-inicial`;
   const endId = `${context.instanceId}-data-final`;
 
+  // Layout pelo tamanho real do widget (0 = ainda não medido: usa o layout amplo).
+  const { width, height } = context.dimensions;
+  const datesSideBySide = width >= 360;
+  const isShort = height > 0 && height < 330;
+  const isNarrow = width > 0 && width < 210;
+  // "Todos": blocos 2×2; em widgets estreitos, linhas compactas (rótulo | valor | copiar).
+  const layout: 'single' | 'grid' | 'rows' = resultUnit !== 'all' ? 'single' : isNarrow ? 'rows' : 'grid';
+
+  const copyButton = (item: { key: string; label: string; value: string | number }) => (
+    <IconButton
+      label={`Copiar ${item.label}`}
+      onClick={() => copyValue(item.key, String(item.value))}
+      icon={copiedKey === item.key ? <Check size={12} /> : <Copy size={12} />}
+      style={copiedKey === item.key ? { color: 'var(--app-success)' } : undefined}
+    />
+  );
+
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', color: 'var(--app-text)', fontSize: 'var(--font-md)', gap: '10px' }}>
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', color: 'var(--app-text)', fontSize: 'var(--font-md)', gap: isShort ? '6px' : '10px' }}>
       {/* Date inputs */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div style={{ display: datesSideBySide ? 'grid' : 'flex', gridTemplateColumns: '1fr 1fr', flexDirection: 'column', gap: isShort ? '4px' : '8px' }}>
         <div>
           <FieldLabel htmlFor={startId}>Data Inicial:</FieldLabel>
           <Input id={startId} type="date" value={dateA} onChange={(e) => setDateA(e.target.value)} style={{ width: '100%', fontFamily: 'inherit' }} />
@@ -110,31 +127,44 @@ const DateCalcWidget: React.FC<WidgetComponentProps> = ({ context }) => {
 
       {/* Results */}
       {/* 'safe center': centraliza quando cabe e rola (sem cortar o topo) quando não cabe. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', justifyContent: 'safe center' }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          ...(layout === 'grid'
+            ? { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridAutoRows: 'minmax(0, 1fr)', gap: '6px', alignContent: 'safe center' }
+            : { display: 'flex', flexDirection: 'column', gap: layout === 'rows' ? '4px' : '8px', justifyContent: 'safe center' }),
+        }}
+      >
         {!result ? (
           <EmptyState icon={<Calendar size={24} />} title="Selecione as datas acima" />
+        ) : layout === 'rows' ? (
+          visibleItems.map((item) => (
+            <ListItem key={item.key} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 6px' }}>
+              <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--font-xs)', color: 'var(--app-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</div>
+              <div style={{ fontSize: 'var(--font-md)', fontWeight: 700, color: 'var(--widget-accent)' }}>{item.value}</div>
+              {copyButton(item)}
+            </ListItem>
+          ))
         ) : (
           visibleItems.map((item) => (
-            <ListItem key={item.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px' }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-xs)', color: 'var(--app-muted)' }}>{item.label}</div>
-                <div style={{ fontSize: 'var(--font-xl)', fontWeight: 700, color: 'var(--widget-accent)', lineHeight: 1.2 }}>{item.value}</div>
+            <ListItem
+              key={item.key}
+              style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', padding: layout === 'grid' ? (isShort ? '5px 8px' : '8px 10px') : '10px 12px', minHeight: 0 }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 'var(--font-xs)', color: 'var(--app-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</div>
+                <div style={{ fontSize: layout === 'grid' && isShort ? 'var(--font-lg)' : 'var(--font-xl)', fontWeight: 700, color: 'var(--widget-accent)', lineHeight: 1.2 }}>{item.value}</div>
               </div>
-              <Button
-                onClick={() => copyValue(item.key, String(item.value))}
-                title="Copiar"
-                icon={copiedKey === item.key ? <Check size={11} /> : <Copy size={11} />}
-                style={copiedKey === item.key ? { color: 'var(--app-success)', borderColor: 'var(--app-success)' } : undefined}
-              >
-                {copiedKey === item.key ? 'Ok!' : 'Copiar'}
-              </Button>
+              {copyButton(item)}
             </ListItem>
           ))
         )}
       </div>
 
       {/* Direction label */}
-      {result && (
+      {result && !isShort && (
         <div style={{ fontSize: 'var(--font-xs)', color: 'var(--app-muted)', textAlign: 'center', flexShrink: 0 }}>
           {dateA <= dateB
             ? `${dateA} → ${dateB}`
@@ -149,7 +179,7 @@ export const dateCalculatorWidget: WidgetDefinition = {
   manifest: {
     id: 'date-calculator',
     name: 'Calculadora de Datas',
-    version: '1.1.0',
+    version: '1.2.0',
     description: 'Calcula a diferença entre duas datas em dias, semanas, meses e anos com click-to-copy.',
     icon: 'Calendar',
     author: 'Dashboard Core',

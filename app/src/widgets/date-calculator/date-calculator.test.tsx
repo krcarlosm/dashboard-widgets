@@ -81,7 +81,7 @@ describe('Calculadora de Datas — widget', () => {
     const [start, end] = dateInputs();
     fireEvent.change(start, { target: { value: '2026-01-01' } });
     fireEvent.change(end, { target: { value: '2026-01-11' } });
-    await user.click(screen.getAllByTitle('Copiar')[0]);
+    await user.click(screen.getByTitle('Copiar Dias'));
     expect(writeText).toHaveBeenCalledWith('10');
   });
 });

@@ -355,13 +355,10 @@ describe('Escolhas lembradas', () => {
 
   it('Ruído volta com os minutos personalizados', async () => {
     const view = renderWidget(noiseWidget);
-    await act(async () => { fireEvent.click(screen.getByTitle('Configurações de Temporizador')); });
-    await act(async () => { fireEvent.click(screen.getByRole('checkbox')); });
     await act(async () => { fireEvent.change(screen.getByLabelText('Minutos personalizados'), { target: { value: '42' } }); });
     expect(view.storage.data.get('customMinutes')).toBe(42);
 
     view.reload();
-    await act(async () => { fireEvent.click(await screen.findByTitle('Configurações de Temporizador')); });
-    expect(screen.getByLabelText('Minutos personalizados')).toHaveValue(42);
+    await waitFor(() => expect(screen.getByLabelText('Minutos personalizados')).toHaveValue(42));
   });
 });

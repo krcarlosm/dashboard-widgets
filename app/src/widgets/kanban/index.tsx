@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { WidgetDefinition, WidgetComponentProps } from '../../sdk/types';
-import { Plus, Trash2, CheckCircle2, Clock, CircleDot, Link2, Pencil, Timer } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, Clock, CircleDot, Link2, Pencil, Timer, Hourglass, Settings } from 'lucide-react';
 import { Button, ConfirmButton, IconButton, Input, Toolbar } from '../../ui';
+import { MenuPopover } from '../../ui/MenuPopover';
+import { DEFAULT_SCHEDULE, WEEKDAY_LABELS, businessMs, describeSchedule, formatWorkDuration, isValidSchedule, type WorkSchedule } from './workTime';
 import { SendToButton } from '../../ui/SendTo';
 import { alpha } from '../../theme/tokens';
 import {
@@ -27,7 +29,49 @@ export interface KanbanItem {
   link?: TaskLink;
   /** Tempo de foco registrado pelo Pomodoro. */
   focusSeconds?: number;
+  /** Tempo útil já acumulado em "Em andamento" (ms), de passagens anteriores. */
+  activeMs?: number;
+  /** Quando entrou em "Em andamento" pela última vez (só enquanto está lá). */
+  activeSince?: number;
 }
+
+/** Aplica a mudança de status acumulando o tempo útil passado em "Em andamento". */
+export function applyStatus(item: KanbanItem, status: KanbanStatus, now: number, schedule: WorkSchedule): KanbanItem {
+  if (item.status === status) return item;
+  if (status === 'in_progress') return { ...item, status, activeSince: now };
+  if (item.status === 'in_progress') {
+    const elapsed = item.activeSince ? businessMs(item.activeSince, now, schedule) : 0;
+    return { ...item, status, activeMs: (item.activeMs ?? 0) + elapsed, activeSince: undefined };
+  }
+  return { ...item, status };
+}
+
+/** Tempo útil total do card até `now`. */
+export function activeTime(item: KanbanItem, now: number, schedule: WorkSchedule): number {
+  const running = item.status === 'in_progress' && item.activeSince ? businessMs(item.activeSince, now, schedule) : 0;
+  return (item.activeMs ?? 0) + running;
+}
+
+/** Ícone de progresso: 1, 2 ou 3 barras preenchidas (na cor do texto do botão). */
+function ProgressBars({ level }: { level: 1 | 2 | 3 }) {
+  return (
+    <svg width="12" height="11" viewBox="0 0 12 11" aria-hidden focusable="false" style={{ display: 'block' }}>
+      {[0, 1, 2].map((index) => (
+        <rect key={index} x={index * 4.5} y={7 - index * 3} width="3" height={4 + index * 3} rx="0.8" fill="currentColor" fillOpacity={index < level ? 1 : 0.25} />
+      ))}
+    </svg>
+  );
+}
+
+const timeInputStyle: React.CSSProperties = {
+  background: 'var(--app-input)',
+  border: '1px solid var(--app-border)',
+  borderRadius: '4px',
+  color: 'var(--app-text)',
+  padding: '2px 4px',
+  fontSize: '11px',
+  fontFamily: 'inherit',
+};
 
 const MAX_CHAR_COUNT = 50;
 // Textos recebidos ou editados podem ser maiores que os digitados no campo rápido.
@@ -40,21 +84,58 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
   const [newTaskText, setNewTaskText] = useState<string>('');
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [schedule, setSchedule] = useState<WorkSchedule>(DEFAULT_SCHEDULE);
+  const scheduleRef = useRef<WorkSchedule>(DEFAULT_SCHEDULE);
+  const [scheduleDraft, setScheduleDraft] = useState<WorkSchedule>(DEFAULT_SCHEDULE);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const scheduleButtonRef = useRef<HTMLButtonElement>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   // Load items from storage
   useEffect(() => {
     async function loadData() {
       const saved = await context.storage.get<KanbanItem[]>('kanban_items', [
         { id: '1', text: '💡 Rascunhar novas ideias', status: 'todo', createdAt: Date.now() },
-        { id: '2', text: '⚡ Desenvolver protótipo', status: 'in_progress', createdAt: Date.now() - 1000 },
+        { id: '2', text: '⚡ Desenvolver protótipo', status: 'in_progress', createdAt: Date.now() - 1000, activeSince: Date.now() },
         { id: '3', text: '✅ Finalizar documentação', status: 'done', createdAt: Date.now() - 2000 },
       ]);
-      itemsRef.current = saved || [];
-      setItems(itemsRef.current);
+      const savedSchedule = await context.storage.get<WorkSchedule>('work_schedule');
+      if (savedSchedule && isValidSchedule(savedSchedule)) {
+        scheduleRef.current = savedSchedule;
+        setSchedule(savedSchedule);
+      }
+      // Cards que já estavam em andamento antes desta versão começam a contar agora.
+      const loadedAt = Date.now();
+      let migrated = false;
+      const list = (saved || []).map((item) => {
+        if (item.status !== 'in_progress' || item.activeSince) return item;
+        migrated = true;
+        return { ...item, activeSince: loadedAt };
+      });
+      itemsRef.current = list;
+      setItems(list);
+      if (migrated) await context.storage.set('kanban_items', list);
       setIsLoaded(true);
     }
     loadData();
   }, [context.storage]);
+
+  // Atualiza o tempo dos cards em andamento a cada 30 s.
+  const hasRunning = items.some((item) => item.status === 'in_progress');
+  useEffect(() => {
+    if (!hasRunning) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
+
+  const saveSchedule = async (next: WorkSchedule) => {
+    if (!isValidSchedule(next)) return;
+    scheduleRef.current = next;
+    setSchedule(next);
+    setShowSchedule(false);
+    await context.storage.set('work_schedule', next);
+  };
 
   const saveItems = async (newList: KanbanItem[]) => {
     itemsRef.current = newList;
@@ -95,7 +176,8 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
               if (item.id !== message.itemId) return item;
               // Reaberta no outro widget: sai de "Concluído"; o "Em andamento" é preservado.
               const status: KanbanStatus = message.done === true ? 'done' : message.done === false && item.status === 'done' ? 'todo' : item.status;
-              return { ...item, status, ...(message.text ? { text: message.text.slice(0, MAX_EDIT_CHARS) } : {}) };
+              const moved = applyStatus(item, status, Date.now(), scheduleRef.current);
+              return { ...moved, ...(message.text ? { text: message.text.slice(0, MAX_EDIT_CHARS) } : {}) };
             }),
           );
           break;
@@ -160,9 +242,8 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
 
   const setItemStatus = async (id: string, newStatus: KanbanStatus) => {
     const original = items.find((item) => item.id === id);
-    const updated = items.map((item) =>
-      item.id === id ? { ...item, status: newStatus } : item
-    );
+    const changedAt = Date.now();
+    const updated = items.map((item) => (item.id === id ? applyStatus(item, newStatus, changedAt, scheduleRef.current) : item));
     await saveItems(updated);
     // Só entrar ou sair de "Concluído" importa para a tarefa vinculada.
     if (original?.link && (original.status === 'done') !== (newStatus === 'done')) {
@@ -195,11 +276,14 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
     { id: 'done', label: 'Concluído', icon: <CheckCircle2 size={12} color="var(--app-success)" />, color: 'var(--app-success)', badgeBg: 'var(--app-success-soft)' },
   ];
 
-  const statusIcons: Record<KanbanStatus, { emoji: string; title: string }> = {
-    todo: { emoji: '🌑', title: 'À Fazer' },
-    in_progress: { emoji: '🌓', title: 'Em Andamento' },
-    done: { emoji: '🌕', title: 'Concluído' },
+  const statusIcons: Record<KanbanStatus, { level: 1 | 2 | 3; title: string; color: string }> = {
+    todo: { level: 1, title: 'À Fazer', color: 'var(--app-muted)' },
+    in_progress: { level: 2, title: 'Em Andamento', color: 'var(--widget-accent)' },
+    done: { level: 3, title: 'Concluído', color: 'var(--app-success)' },
   };
+  const scheduleText = describeSchedule(schedule);
+  const toggleDraftDay = (day: number) =>
+    setScheduleDraft((draft) => ({ ...draft, days: draft.days.includes(day) ? draft.days.filter((d) => d !== day) : [...draft.days, day] }));
 
   return (
     <div
@@ -236,6 +320,49 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
         <Button variant="primary" onClick={addItem} title="Adicionar Tarefa" icon={<Plus size={13} />}>
           Add
         </Button>
+        <IconButton
+          ref={scheduleButtonRef}
+          label={`Expediente do tempo ativo (${scheduleText})`}
+          icon={<Settings size={13} />}
+          active={showSchedule}
+          onClick={() => {
+            setScheduleDraft(schedule);
+            setShowSchedule((open) => !open);
+          }}
+        />
+        <MenuPopover anchorRef={scheduleButtonRef} open={showSchedule} onClose={() => setShowSchedule(false)} label="Expediente (tempo ativo)" width={230}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '4px 8px 8px', fontSize: 'var(--font-sm)' }}>
+            <div style={{ color: 'var(--app-muted)' }}>O tempo em andamento conta só dentro deste horário.</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <input type="time" aria-label="Início do expediente" value={scheduleDraft.start} onChange={(e) => setScheduleDraft({ ...scheduleDraft, start: e.target.value })} style={timeInputStyle} />
+              <span>até</span>
+              <input type="time" aria-label="Fim do expediente" value={scheduleDraft.end} onChange={(e) => setScheduleDraft({ ...scheduleDraft, end: e.target.value })} style={timeInputStyle} />
+            </div>
+            <div style={{ display: 'flex', gap: '2px' }}>
+              {WEEKDAY_LABELS.map((label, day) => {
+                const on = scheduleDraft.days.includes(day);
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggleDraftDay(day)}
+                    style={{ flex: 1, padding: '3px 0', fontSize: '10px', borderRadius: '4px', cursor: 'pointer', border: `1px solid ${on ? 'var(--widget-accent)' : 'var(--app-border)'}`, background: on ? 'var(--widget-accent-soft)' : 'transparent', color: on ? 'var(--widget-accent)' : 'var(--app-muted)' }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            {!isValidSchedule(scheduleDraft) && <div style={{ color: 'var(--app-danger)' }}>O início precisa ser antes do fim.</div>}
+            <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+              <Button onClick={() => setScheduleDraft(DEFAULT_SCHEDULE)}>Padrão</Button>
+              <Button variant="primary" disabled={!isValidSchedule(scheduleDraft)} onClick={() => void saveSchedule(scheduleDraft)}>
+                Salvar
+              </Button>
+            </div>
+          </div>
+        </MenuPopover>
       </Toolbar>
 
       {/* Kanban Board Columns */}
@@ -366,8 +493,17 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
                           {item.text}
                         </span>
                       )}
-                      {(item.link || item.focusSeconds) && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px' }}>
+                      {(item.link || item.focusSeconds || item.status === 'in_progress' || item.activeMs) ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10px', flexWrap: 'wrap' }}>
+                          {item.status === 'in_progress' || item.activeMs ? (
+                            <span
+                              data-testid="kanban-active-time"
+                              title={`Tempo em andamento, só no expediente (${scheduleText})`}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', color: item.status === 'in_progress' ? 'var(--widget-accent)' : 'var(--app-muted)' }}
+                            >
+                              <Hourglass size={10} /> {formatWorkDuration(activeTime(item, now, schedule))}
+                            </span>
+                          ) : null}
                           {item.link && (
                             <span title="Vinculada a uma lista de tarefas: concluir em um conclui no outro" aria-label="Tarefa vinculada" style={{ display: 'inline-flex', color: 'var(--widget-accent)' }}>
                               <Link2 size={10} />
@@ -379,11 +515,11 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
                             </span>
                           ) : null}
                         </div>
-                      )}
+                      ) : null}
 
                       {/* Card Actions Footer */}
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '2px' }}>
-                        {/* Status Cycle Button 🌑🌓🌕 */}
+                        {/* Status: 1, 2 ou 3 barras */}
                         <div style={{ display: 'flex', gap: '2px' }}>
                           {(['todo', 'in_progress', 'done'] as KanbanStatus[]).map((st) => (
                             <button
@@ -396,13 +532,13 @@ const KanbanWidget: React.FC<WidgetComponentProps> = ({ context }) => {
                                 background: item.status === st ? 'var(--widget-accent-soft)' : 'transparent',
                                 border: `1px solid ${item.status === st ? 'var(--widget-accent)' : 'transparent'}`,
                                 borderRadius: '4px',
-                                padding: '1px 3px',
+                                padding: '2px 4px',
                                 cursor: 'pointer',
-                                fontSize: '11px',
                                 lineHeight: '1',
+                                color: item.status === st ? statusIcons[st].color : 'var(--app-muted)',
                               }}
                             >
-                              {statusIcons[st].emoji}
+                              <ProgressBars level={statusIcons[st].level} />
                             </button>
                           ))}
                         </div>
@@ -430,8 +566,8 @@ export const kanbanWidget: WidgetDefinition = {
   manifest: {
     id: 'kanban',
     name: 'Mini-Kanban',
-    version: '1.1.0',
-    description: 'Kanban ágil com movimentação por cliques 🌑🌓🌕 ou arrastar, edição de texto e cards vinculados à Lista de Tarefas.',
+    version: '1.2.0',
+    description: 'Kanban ágil com movimentação por cliques ou arrastar, tempo ativo em horário útil, edição de texto e cards vinculados à Lista de Tarefas.',
     icon: 'Kanban',
     author: 'Dashboard Core',
     status: 'stable',

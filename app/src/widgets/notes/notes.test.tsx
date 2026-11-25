@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { notesWidget } from './index';
 import { escapeHtml, htmlToMarkdown, markdownToHtml, migrateLegacyContent } from './markdown';
-import { MemoryStorage, renderWidget } from '../../test/harness';
+import { FakeAgentClient, MemoryStorage, renderWidget } from '../../test/harness';
 
 const LEGACY_PLACEHOLDER = 'Escreva em modo visual rico (cole imagens, negrito, etc)...';
 
@@ -129,5 +129,90 @@ describe('Anotações — widget', () => {
     await screen.findByPlaceholderText('Escreva suas anotações aqui...');
     expect(screen.queryByText('Texto')).not.toBeInTheDocument();
     expect(screen.getByTitle('0 caracteres')).toHaveTextContent('0');
+  });
+});
+
+describe('Anotações — tradutor (LM Studio via agente)', () => {
+  async function setup(content: string) {
+    const storage = new MemoryStorage();
+    await storage.set('content', content);
+    await storage.set('contentFormat', 'markdown');
+    const agent = new FakeAgentClient(true).route('POST', '/translate', ({ body }: any) => {
+      const payload = JSON.parse(body);
+      return { translation: `EN:${payload.text}`, target: 'en', model: payload.model, seconds: 3 };
+    });
+    const view = renderWidget(notesWidget, { storage, agent });
+    await screen.findByDisplayValue(content);
+    return { storage, agent, view };
+  }
+
+  it('traduz a anotação com prompt, glossário e modelo padrão e insere no fim', async () => {
+    const user = userEvent.setup();
+    const { storage, agent } = await setup('O prazo da planilha mudou.');
+    await user.click(screen.getByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Para inglês (EN)' }));
+    expect(await screen.findByText('EN:O prazo da planilha mudou.')).toBeInTheDocument();
+
+    const sent = agent.requests.find((request) => request.path === '/translate')!.body;
+    expect(sent.target).toBe('en');
+    expect(sent.model).toBe('google/gemma-4-e4b');
+    expect(sent.systemPrompt).toMatch(/Keep the tone and register of the original text/);
+    expect(sent.glossary).toContainEqual({ source: 'prazo', target: 'deadline' });
+    expect(sent.glossary).toContainEqual({ source: 'reunião de alinhamento', target: 'alignment meeting' });
+
+    await user.click(screen.getByRole('button', { name: 'Inserir no fim da anotação' }));
+    await waitFor(async () => expect(await storage.get('content')).toBe('O prazo da planilha mudou.\n\nEN:O prazo da planilha mudou.'));
+  });
+
+  it('traduz só o trecho selecionado e substitui no lugar', async () => {
+    const user = userEvent.setup();
+    const { storage } = await setup('Início. Trecho alvo. Fim.');
+    const area = screen.getByLabelText('Texto da anotação') as HTMLTextAreaElement;
+    area.setSelectionRange(8, 20);
+    await user.click(screen.getByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Detectar o idioma' }));
+    await screen.findByText('EN:Trecho alvo.');
+    await user.click(screen.getByRole('button', { name: 'Substituir o trecho selecionado' }));
+    await waitFor(async () => expect(await storage.get('content')).toBe('Início. EN:Trecho alvo. Fim.'));
+  });
+
+  it('explica quando o agente está desligado', async () => {
+    const user = userEvent.setup();
+    const { agent } = await setup('Texto');
+    agent.disconnect();
+    await user.click(screen.getByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Para inglês (EN)' }));
+    expect(await screen.findByText('Inicie o agente local para traduzir.')).toBeInTheDocument();
+  });
+});
+
+describe('Anotações — tradutor: avisos e modelos', () => {
+  it('agente antigo (404) pede para reiniciar o agente', async () => {
+    const user = userEvent.setup();
+    const storage = new MemoryStorage();
+    await storage.set('content', 'Texto');
+    await storage.set('contentFormat', 'markdown');
+    const agent = new FakeAgentClient(true).route('POST', '/translate', () => {
+      throw new Error('Not Found');
+    });
+    renderWidget(notesWidget, { storage, agent });
+    await screen.findByDisplayValue('Texto');
+    await user.click(screen.getByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Para inglês (EN)' }));
+    expect(await screen.findByText(/Reinicie o agente para ativar o tradutor/)).toBeInTheDocument();
+  });
+
+  it('lista Gemma e Qwen mesmo sem o LM Studio', async () => {
+    const user = userEvent.setup();
+    const agent = new FakeAgentClient(true)
+      .route('GET', '/translate/models', () => {
+        throw new Error('O LM Studio não está respondendo');
+      })
+      .route('GET', '/translate/settings', { baseUrl: 'http://127.0.0.1:1234' });
+    renderWidget(notesWidget, { agent });
+    await user.click(await screen.findByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: /Configurações do tradutor/ }));
+    const select = (await screen.findByLabelText('Modelo')) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(['google/gemma-4-e4b', 'qwen/qwen3.5-9b']);
   });
 });

@@ -28,6 +28,8 @@ from src.protocol import AgentMessage
 from src.retention.purge import PurgeService
 from src.screenshot.capture import ScreenshotCapture
 from src.system import autostart
+from src.translate.api import create_translate_router
+from src.translate.service import TranslateSettings
 
 AGENT_HOME = Path(os.environ.get("DASHBOARD_AGENT_HOME", Path.home() / ".dashboard-agent"))
 AGENT_HOME.mkdir(parents=True, exist_ok=True)
@@ -166,6 +168,7 @@ app.include_router(
         is_known_file=activity_store.is_indexed,
     )
 )
+app.include_router(create_translate_router(settings=TranslateSettings(AGENT_HOME / "translate_settings.json"), require_token=require_token))
 app.include_router(
     create_backup_router(
         store=backup_store,

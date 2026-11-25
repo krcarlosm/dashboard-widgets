@@ -3,6 +3,8 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { kanbanWidget } from './index';
 import { MemoryStorage, renderWidget } from '../../test/harness';
+import { activeTime, applyStatus } from './index';
+import { DEFAULT_SCHEDULE, businessMs, formatWorkDuration } from './workTime';
 
 const column = (label: string) => screen.getByText(label, { selector: 'span' }).parentElement!.parentElement!.parentElement as HTMLElement;
 const cardsIn = (label: string) =>
@@ -81,5 +83,39 @@ describe('Mini-Kanban', () => {
     await user.click(screen.getByRole('button', { name: 'Excluir? (Excluir card)' }));
     expect(screen.queryByText('Apagar')).not.toBeInTheDocument();
     expect(await storage.get('kanban_items')).toEqual([]);
+  });
+});
+
+describe('Mini-Kanban: tempo ativo em horário útil', () => {
+  // 2026-11-23 é segunda-feira.
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime();
+
+  it('conta só dentro do expediente 07:30–17:10, seg–sex', () => {
+    expect(businessMs(at(23, 8), at(23, 10), DEFAULT_SCHEDULE)).toBe(2 * 3_600_000);
+    // Antes das 07:30 e depois das 17:10 não contam.
+    expect(businessMs(at(23, 6), at(23, 18), DEFAULT_SCHEDULE)).toBe((9 * 60 + 40) * 60_000);
+    // Sexta 16:10 → segunda 08:30: 1h na sexta + 1h na segunda; fim de semana fora.
+    expect(businessMs(at(27, 16, 10), at(30, 8, 30), DEFAULT_SCHEDULE)).toBe(2 * 3_600_000);
+    expect(businessMs(at(28, 9), at(29, 15), DEFAULT_SCHEDULE)).toBe(0);
+  });
+
+  it('acumula ao sair de "Em andamento" e retoma ao voltar', () => {
+    const base = { id: 'a', text: 'x', createdAt: 0 };
+    let item = applyStatus({ ...base, status: 'todo' }, 'in_progress', at(23, 8), DEFAULT_SCHEDULE);
+    item = applyStatus(item, 'done', at(23, 9), DEFAULT_SCHEDULE);
+    expect(item.activeMs).toBe(3_600_000);
+    expect(item.activeSince).toBeUndefined();
+    item = applyStatus(item, 'in_progress', at(24, 8), DEFAULT_SCHEDULE);
+    expect(activeTime(item, at(24, 8, 30), DEFAULT_SCHEDULE)).toBe(90 * 60_000);
+    expect(formatWorkDuration(90 * 60_000)).toBe('1h 30min');
+  });
+
+  it('mostra o rótulo de tempo no card em andamento', async () => {
+    const storage = await seeded([{ id: 'a', text: 'Ativo', status: 'in_progress' }]);
+    renderWidget(kanbanWidget, { storage });
+    await screen.findByText('Ativo');
+    expect(screen.getByTestId('kanban-active-time')).toBeInTheDocument();
+    // Card antigo sem início registrado passa a contar a partir de agora.
+    expect((await storage.get<any[]>('kanban_items'))![0].activeSince).toEqual(expect.any(Number));
   });
 });
