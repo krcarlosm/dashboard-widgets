@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test --project=firefox",
-    "test:e2e:edge": "playwright test --project=edge"
+    "test:e2e:edge": "playwright test --project=edge",
+    "prints": "playwright test -c playwright.prints.config.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

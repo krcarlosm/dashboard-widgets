@@ -363,29 +363,78 @@ export const meuWidget: WidgetDefinition<MeuWidgetConfig> = {
 
 ## 📸 Prints do Projeto
 
-### Listas de tarefas com título personalizáveis.
-<img width="814" height="474" alt="image" src="https://github.com/user-attachments/assets/786cac30-271f-47f6-ba12-394cdaa63b94" />
+> Todos os prints usam um **perfil fictício**: a "Bia" estuda Ciência de Dados, faz freelas de design e tem um canal de viagens no YouTube. Nomes, tarefas, arquivos e históricos foram inventados. O agente também é simulado: nenhum dado da área de transferência, dos arquivos recentes ou das pastas de quem gera os prints aparece nas imagens. Para gerar os prints de novo, rode `npm run prints` em `app/` (usa o Microsoft Edge instalado). As imagens são salvas em `docs/prints/`.
 
+### Uma aba para cada propósito
 
-### Menu Colapsável
-Menu com barra lateral colapsável em 3 estágios:
-- Expandido
-- Compacto
-- Oculto
+O canvas pode ter várias abas, cada uma com nome, cor de destaque e widgets próprios. Para trocar de aba, clique nela ou use `Alt+1` a `Alt+9`.
 
-<img width="116" height="652" alt="image" src="https://github.com/user-attachments/assets/dfaf08a7-4f20-461e-ac24-8deefe2dc923" />
+**Estudos:** resumo da aula em Markdown, plano de estudos com o tempo de foco de cada tarefa, Pomodoro preso a uma tarefa, ruído marrom para concentração e snippets do curso.
 
+![Aba Estudos](docs/prints/01-aba-estudos.png)
 
+**Freelas:** Kanban dos clientes com o tempo gasto em cada projeto, entregas da semana (o "Cardápio digital" está vinculado ao card do Kanban), conversões de imagens e vídeos, prazo do projeto e orçamento por hora.
 
-### Menu Perfil
-Menu de perfil, onde possibilita escolher entre:
-- Modo Claro/Escuro
-- Espaçamento Confortável/Compacto
-- Cores de acento: 6 opções
-- Portabilidade do perfil: exportar/importar (ainda em desenvolvimento)
+![Aba Freelas](docs/prints/02-aba-freelas.png)
 
-<img width="496" height="682" alt="image" src="https://github.com/user-attachments/assets/a05c70ae-d99b-4fad-a1d1-cc4ff3d335ef" />
+**Canal de Viagens:** roteiro do episódio, pipeline de vídeos, histórico do Downloader de Vídeos, checklist de gravação e conversão de °F para °C.
 
+![Aba Canal de Viagens](docs/prints/03-aba-canal.png)
+
+**Organização:** Baú de Lembranças (histórico da área de transferência), Top 10 Arquivos da Semana, caixa de entrada de ideias e tarefas pessoais.
+
+![Aba Organização](docs/prints/04-aba-organizacao.png)
+
+### Enviar conteúdo entre widgets
+
+Um trecho de uma anotação pode ir para qualquer widget que aceite texto, inclusive em outra aba. O menu agrupa os destinos por aba, começando pela aba atual.
+
+![Menu "Enviar para…"](docs/prints/05-enviar-para-menu.png)
+
+A aba que recebeu o conteúdo ganha um ponto de "novidade" até ser aberta. Nos prints abaixo, a ideia da Caixa de entrada virou um card no Kanban da aba Canal de Viagens.
+
+![Ponto de novidade na aba](docs/prints/06-enviar-para-novidade-na-aba.png)
+
+![Card recebido no Kanban](docs/prints/07-enviar-para-card-recebido.png)
+
+### Tradutor das Anotações (LM Studio)
+
+Para traduzir entre português e inglês, selecione um trecho (ou a anotação inteira) e escolha o idioma. A tradução pode ser copiada, inserida no fim da anotação ou substituir o trecho original.
+
+| Tradução de um trecho | Configurações do tradutor |
+|---|---|
+| ![Tradução de um trecho](docs/prints/08-tradutor.png) | ![Configurações do tradutor](docs/prints/09-tradutor-configuracoes.png) |
+
+Modelo, prompt de sistema e glossário ficam salvos em cada anotação (e entram nos backups). Nos prints, o prompt e o glossário foram adaptados ao canal de viagens.
+
+> ⚠️ **O tradutor foi feito para o [LM Studio](https://lmstudio.ai/)** rodando no próprio computador (servidor local, padrão `http://127.0.0.1:1234`). Assim, o texto nunca sai da máquina. Só ele foi testado.
+>
+> Para usar outro provedor, é preciso alterar o código:
+>
+> - **Servidores locais compatíveis com a API da OpenAI** (por exemplo Ollama ou llama.cpp): o agente já usa `/v1/chat/completions` e, se `/api/v0/models` (exclusivo do LM Studio) falhar, lista os modelos por `/v1/models`. Pode bastar trocar o endereço nas configurações do tradutor, mas isso não foi testado. As mensagens de erro e os textos da tela continuam falando em "LM Studio".
+> - **Provedores na nuvem** (OpenAI, Anthropic, Google etc.):
+>   1. `validate_base_url` em `agent/src/translate/service.py` só aceita endereços locais (`127.0.0.1`, `localhost`, `::1`), então a regra precisa mudar.
+>   2. `_request` não envia chave de API. É preciso incluir o cabeçalho de autenticação e guardar a chave no agente, fora do perfil e dos backups.
+>   3. Se a API não for compatível com a da OpenAI, a montagem da requisição e a leitura da resposta também mudam.
+>   4. Nesse caso, o texto passa a sair do computador.
+
+### Personalização
+
+Cada widget pode ter uma das 10 cores próprias. O menu da aba permite renomear, trocar a cor de destaque, duplicar, mover e excluir a aba.
+
+| Cor do widget | Menu da aba |
+|---|---|
+| ![Cor do widget](docs/prints/10-cor-do-widget.png) | ![Menu da aba](docs/prints/11-menu-da-aba.png) |
+
+Em **Meu Perfil** ficam o tema (escuro ou claro), a densidade (confortável ou compacta), o tema do canvas, a cor de destaque da aba atual e o backup automático diário.
+
+![Meu Perfil](docs/prints/12-perfil-aparencia.png)
+
+### Temas
+
+| Claro (Mármore branco) | Oceano | Pôr do sol, densidade compacta |
+|---|---|---|
+| ![Tema claro](docs/prints/13-tema-claro.png) | ![Tema Oceano](docs/prints/14-tema-oceano.png) | ![Tema Pôr do sol compacto](docs/prints/15-tema-por-do-sol-compacto.png) |
 
 ## 🛠️ Licença
 
