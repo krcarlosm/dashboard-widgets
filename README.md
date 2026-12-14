@@ -150,6 +150,46 @@ Depois da primeira instalação (passos 1 e 2 abaixo), um único script inicia o
 
 O agente é iniciado em segundo plano somente se o ambiente `agent/.venv` existir. Sem ele, apenas o frontend é iniciado. Ao encerrar o frontend (`Ctrl+C`), o agente iniciado pelo script também é encerrado.
 
+> 💡 **Sugestão: iniciar e encerrar o dashboard com um clique (Windows)**
+>
+> No uso do dia a dia, é mais prático não depender de um terminal aberto. Uma opção é criar dois scripts na raiz do projeto: um que inicia tudo em segundo plano e outro que encerra. Depois, basta criar atalhos para eles.
+
+**`iniciar-dashboard.ps1`**: fecha uma versão que tenha ficado aberta (para que uma atualização do agente sempre entre em vigor), inicia o frontend e o agente sem janelas, espera as portas responderem e abre o navegador.
+
+```powershell
+$raiz = $PSScriptRoot
+& "$raiz\encerrar-dashboard.ps1"
+
+Start-Process cmd.exe "/c cd /d `"$raiz\app`" && npm run dev" -WindowStyle Hidden
+Start-Process cmd.exe "/c cd /d `"$raiz\agent`" && .venv\Scripts\python.exe -m src.main" -WindowStyle Hidden
+
+# Espera o agente (5137) e o frontend (5173) responderem, até 30 s.
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 1
+    $portas = (Get-NetTCPConnection -LocalPort 5137, 5173 -State Listen -ErrorAction SilentlyContinue).LocalPort | Sort-Object -Unique
+    if (@($portas).Count -ge 2) { break }
+}
+Start-Process "http://localhost:5173"
+```
+
+**`encerrar-dashboard.ps1`**: encerra quem estiver ouvindo nas portas do dashboard, junto com os processos filhos (ffmpeg, yt-dlp).
+
+```powershell
+Get-NetTCPConnection -LocalPort 5137, 5173 -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique |
+    ForEach-Object { taskkill /PID $_ /T /F | Out-Null }
+```
+
+Encerrar pela porta é mais confiável do que pelo nome do processo: o `python.exe` do `.venv` apenas repassa a execução para outro processo (por exemplo, `python3.12.exe`), que é quem realmente ocupa a porta 5137. Atenção: o script encerra qualquer programa que esteja usando essas portas, mesmo que não seja o dashboard.
+
+**Atalhos:** clique com o botão direito na Área de Trabalho → *Novo* → *Atalho* e use como destino (ajuste o caminho do projeto):
+
+```
+powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\caminho\do\projeto\iniciar-dashboard.ps1"
+```
+
+Repita para `encerrar-dashboard.ps1`. Se quiser que o dashboard abra junto com o Windows, coloque o atalho de iniciar na pasta de inicialização (`Win + R` → `shell:startup`).
+
 ### 1. Iniciar o Frontend (`/app`)
 
 Abra o diretório do projeto e abra o terminal. Execute os seguintes comandos:
