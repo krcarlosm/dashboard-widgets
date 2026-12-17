@@ -379,7 +379,7 @@ const NotesWidget: React.FC<WidgetComponentProps> = ({ context }) => {
 
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: '60px' }}>
         {showTranslatorSettings && (
-          <TranslatorSettings context={context} config={translator.config} onSave={translator.saveConfig} onClose={() => setShowTranslatorSettings(false)} />
+          <TranslatorSettings context={context} config={translator.config} models={translator.models} onRefreshModels={translator.refreshModels} onSave={translator.saveConfig} onClose={() => setShowTranslatorSettings(false)} />
         )}
         {mode === 'markdown' ? (
           <div ref={markdownRef} className="notes-markdown" onDoubleClick={() => handleModeChange('plain')} style={editorBoxStyle}>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Languages, Loader2, Replace, TextCursorInput, X } from 'lucide-react';
+import { Check, Copy, Languages, Loader2, RefreshCw, Replace, TextCursorInput, X } from 'lucide-react';
 import { Button, FieldLabel, IconButton, Input, Select, TextArea } from '../../ui';
 import type { WidgetContext } from '../../sdk/types';
 
@@ -19,8 +19,24 @@ export interface TranslatorConfig {
 }
 
 export const DEFAULT_MODEL = 'google/gemma-4-e4b';
-/** Sempre listados, mesmo com o LM Studio fechado. */
-export const RECOMMENDED_MODELS = ['google/gemma-4-e4b', 'qwen/qwen3.5-9b'];
+
+/** Modelo instalado no LM Studio (`loaded`: já carregado na memória, quando o LM Studio informa). */
+export interface InstalledModel {
+  id: string;
+  loaded: boolean | null;
+}
+
+/** Lista de modelos do LM Studio, guardada no widget para aparecer mesmo com o LM Studio fechado. */
+export interface ModelList {
+  items: InstalledModel[];
+  /** Quando a lista foi atualizada com sucesso (ms). */
+  checkedAt: number | null;
+  status: 'idle' | 'loading' | 'ok' | 'error';
+  error?: string;
+  baseUrl?: string;
+}
+
+const EMPTY_MODEL_LIST: ModelList = { items: [], checkedAt: null, status: 'idle' };
 
 /** Mensagem do agente para o usuário; 404 = agente antigo, sem o tradutor. */
 export function translatorError(err: unknown, fallback: string): string {
@@ -81,13 +97,55 @@ interface TranslateResponse {
 export function useTranslator(context: WidgetContext) {
   const [config, setConfig] = useState<TranslatorConfig>(DEFAULT_TRANSLATOR);
   const [state, setState] = useState<TranslationState | null>(null);
+  const [models, setModels] = useState<ModelList>(EMPTY_MODEL_LIST);
   const abortRef = useRef<AbortController | null>(null);
+  const refreshingRef = useRef(false);
 
   useEffect(() => {
     void context.storage.get<TranslatorConfig>('translator').then((saved) => {
       if (saved) setConfig({ ...DEFAULT_TRANSLATOR, ...saved });
     });
   }, [context.storage]);
+
+  /** Consulta o LM Studio (pelo agente) e guarda a lista de modelos instalados. */
+  const refreshModels = useCallback(async () => {
+    if (refreshingRef.current) return;
+    if (!context.agentClient.isConnected) {
+      setModels((current) => ({ ...current, status: 'error', error: 'Inicie o agente local para atualizar a lista de modelos.' }));
+      return;
+    }
+    refreshingRef.current = true;
+    setModels((current) => ({ ...current, status: 'loading', error: undefined }));
+    try {
+      const data = await context.agentClient.requestJson<{ items: InstalledModel[]; baseUrl: string }>('/translate/models');
+      const next: ModelList = { items: data.items, checkedAt: Date.now(), status: 'ok', baseUrl: data.baseUrl };
+      setModels(next);
+      await context.storage.set('translator_models', { items: next.items, checkedAt: next.checkedAt });
+    } catch (err) {
+      // Mantém a última lista conhecida; só avisa que não foi possível atualizar.
+      setModels((current) => ({ ...current, status: 'error', error: translatorError(err, 'Não foi possível consultar o LM Studio.') }));
+    } finally {
+      refreshingRef.current = false;
+    }
+  }, [context.agentClient, context.storage]);
+
+  // Ao abrir o dashboard: mostra a última lista salva e atualiza assim que o agente conectar.
+  useEffect(() => {
+    let active = true;
+    let refreshed = false;
+    void context.storage.get<{ items: InstalledModel[]; checkedAt: number }>('translator_models').then((saved) => {
+      if (active && saved?.items) setModels((current) => (current.checkedAt ? current : { ...current, items: saved.items, checkedAt: saved.checkedAt }));
+    });
+    const unsubscribe = context.agentClient.onStatusChange((connected) => {
+      if (!connected || refreshed) return;
+      refreshed = true;
+      void refreshModels();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [context.agentClient, context.storage, refreshModels]);
 
   const saveConfig = useCallback(
     async (next: TranslatorConfig) => {
@@ -137,7 +195,7 @@ export function useTranslator(context: WidgetContext) {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  return { config, saveConfig, state, translate, cancel, close: cancel };
+  return { config, saveConfig, state, translate, cancel, close: cancel, models, refreshModels };
 }
 
 /** Painel com o resultado (ou o andamento) da tradução, acima do rodapé. */
@@ -210,70 +268,79 @@ export function TranslationPanel({
 export function TranslatorSettings({
   context,
   config,
+  models,
+  onRefreshModels,
   onSave,
   onClose,
 }: {
   context: WidgetContext;
   config: TranslatorConfig;
+  models: ModelList;
+  onRefreshModels: () => Promise<void>;
   onSave: (config: TranslatorConfig) => Promise<void>;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState<TranslatorConfig>(config);
-  const [models, setModels] = useState<{ id: string; loaded: boolean | null }[]>([]);
   const [baseUrl, setBaseUrl] = useState('');
   const [savedBaseUrl, setSavedBaseUrl] = useState('');
-  const [status, setStatus] = useState<string>('Consultando o LM Studio…');
   const [error, setError] = useState<string | null>(null);
   const id = context.instanceId;
 
-  const loadModels = useCallback(async () => {
-    if (!context.agentClient.isConnected) {
-      setStatus('Inicie o agente local para listar os modelos.');
-      return;
-    }
-    try {
-      const data = await context.agentClient.requestJson<{ items: { id: string; loaded: boolean | null }[]; baseUrl: string }>('/translate/models');
-      setModels(data.items);
-      setBaseUrl((current) => current || data.baseUrl);
-      setSavedBaseUrl(data.baseUrl);
-      setStatus(`${data.items.length} modelo(s) no LM Studio.`);
-    } catch (err) {
-      setModels([]);
-      setStatus(translatorError(err, 'Não foi possível consultar o LM Studio.'));
-      try {
-        const settings = await context.agentClient.requestJson<{ baseUrl: string }>('/translate/settings');
+  useEffect(() => {
+    if (!context.agentClient.isConnected) return;
+    void context.agentClient
+      .requestJson<{ baseUrl: string }>('/translate/settings')
+      .then((settings) => {
         setBaseUrl((current) => current || settings.baseUrl);
         setSavedBaseUrl(settings.baseUrl);
-      } catch {
-        // agente indisponível
-      }
-    }
+      })
+      .catch(() => {
+        // agente antigo ou indisponível: o aviso aparece na lista de modelos
+      });
   }, [context.agentClient]);
 
-  useEffect(() => {
-    void loadModels();
-  }, [loadModels]);
+  /** Salva um novo endereço do servidor (se mudou). Devolve false se o agente recusou. */
+  const saveBaseUrl = async (): Promise<boolean> => {
+    if (!baseUrl.trim() || baseUrl.trim() === savedBaseUrl) return true;
+    try {
+      const settings = await context.agentClient.requestJson<{ baseUrl: string }>('/translate/settings', { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim() }) });
+      setSavedBaseUrl(settings.baseUrl);
+      setBaseUrl(settings.baseUrl);
+      return true;
+    } catch (err) {
+      setError(translatorError(err, 'Endereço inválido.'));
+      return false;
+    }
+  };
+
+  const refresh = async () => {
+    setError(null);
+    // Um endereço novo digitado vale para a consulta.
+    if (await saveBaseUrl()) await onRefreshModels();
+  };
 
   const save = async () => {
     setError(null);
-    if (baseUrl.trim() && baseUrl.trim() !== savedBaseUrl) {
-      try {
-        await context.agentClient.requestJson('/translate/settings', { method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim() }) });
-      } catch (err) {
-        setError(translatorError(err, 'Endereço inválido.'));
-        return;
-      }
-    }
+    if (!(await saveBaseUrl())) return;
     await onSave({ ...draft, model: draft.model.trim() || DEFAULT_MODEL });
     onClose();
   };
 
-  // Recomendados primeiro, depois os demais do LM Studio e, por fim, um modelo digitado antes.
-  const modelOptions = [
-    ...RECOMMENDED_MODELS.map((id) => ({ id, loaded: models.find((model) => model.id === id)?.loaded ?? null, recommended: true })),
-    ...models.filter((model) => !RECOMMENDED_MODELS.includes(model.id)).map((model) => ({ ...model, recommended: false })),
-  ];
-  if (draft.model && !modelOptions.some((model) => model.id === draft.model)) modelOptions.push({ id: draft.model, loaded: null, recommended: false });
+  // Só os modelos instalados no LM Studio; o escolhido antes continua na lista, marcado, se foi excluído.
+  const isKnownList = models.checkedAt !== null;
+  const modelMissing = isKnownList && Boolean(draft.model) && !models.items.some((model) => model.id === draft.model);
+  const modelOptions = models.items.map((model) => ({ ...model, missing: false }));
+  if (draft.model && !models.items.some((model) => model.id === draft.model)) modelOptions.unshift({ id: draft.model, loaded: null, missing: isKnownList });
+
+  const checkedText = models.checkedAt
+    ? `Atualizada em ${new Date(models.checkedAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+    : 'Lista ainda não atualizada';
+  const statusText =
+    models.status === 'loading'
+      ? 'Consultando o LM Studio…'
+      : models.status === 'error'
+        ? models.error
+        : `${models.items.length} modelo(s) no LM Studio · ${checkedText}`;
 
   return (
     <div
@@ -302,26 +369,39 @@ export function TranslatorSettings({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
         <div>
           <FieldLabel htmlFor={`${id}-tr-model`}>Modelo</FieldLabel>
-          {modelOptions.length ? (
-            <Select id={`${id}-tr-model`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} style={{ width: '100%' }}>
-              {modelOptions.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.id}
-                  {model.recommended ? ' ★' : ''}
-                  {model.loaded ? ' (carregado)' : ''}
-                </option>
-              ))}
-            </Select>
-          ) : (
-            <Input id={`${id}-tr-model`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} style={{ width: '100%' }} />
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            {modelOptions.length ? (
+              <Select id={`${id}-tr-model`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} style={{ flex: 1, minWidth: 0 }}>
+                {modelOptions.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.id}
+                    {model.missing ? ' (não instalado)' : model.loaded ? ' (carregado)' : ''}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Input id={`${id}-tr-model`} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} style={{ flex: 1, minWidth: 0 }} />
+            )}
+            <IconButton
+              label="Atualizar lista de modelos"
+              icon={<RefreshCw size={12} className={models.status === 'loading' ? 'spin' : undefined} />}
+              bordered
+              disabled={models.status === 'loading'}
+              onClick={() => void refresh()}
+            />
+          </div>
         </div>
         <div>
           <FieldLabel htmlFor={`${id}-tr-url`}>Servidor</FieldLabel>
           <Input id={`${id}-tr-url`} value={baseUrl} placeholder="http://127.0.0.1:1234" onChange={(e) => setBaseUrl(e.target.value)} style={{ width: '100%' }} />
         </div>
       </div>
-      <div style={{ fontSize: '10px', color: 'var(--app-muted)' }}>{status}</div>
+      <div role="status" style={{ fontSize: '10px', color: models.status === 'error' ? 'var(--app-danger)' : 'var(--app-muted)' }}>
+        {statusText}
+      </div>
+      {modelMissing && (
+        <div style={{ fontSize: '10px', color: 'var(--app-danger)' }}>O modelo {draft.model} não está mais instalado no LM Studio. Escolha outro na lista.</div>
+      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: '90px', flex: 1 }}>
         <FieldLabel htmlFor={`${id}-tr-prompt`}>Prompt de sistema</FieldLabel>

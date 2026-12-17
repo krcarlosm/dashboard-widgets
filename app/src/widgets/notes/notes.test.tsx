@@ -202,17 +202,61 @@ describe('Anotações — tradutor: avisos e modelos', () => {
     expect(await screen.findByText(/Reinicie o agente para ativar o tradutor/)).toBeInTheDocument();
   });
 
-  it('lista Gemma e Qwen mesmo sem o LM Studio', async () => {
+  const modelValues = async () =>
+    Array.from(((await screen.findByLabelText('Modelo')) as HTMLSelectElement).options).map((option) => option.textContent);
+
+  async function openSettings(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: /Configurações do tradutor/ }));
+  }
+
+  it('atualiza a lista de modelos ao abrir e guarda para a próxima vez', async () => {
     const user = userEvent.setup();
+    const agent = new FakeAgentClient(true)
+      .route('GET', '/translate/models', { items: [{ id: 'modelo-a', loaded: true }, { id: 'modelo-b', loaded: false }], baseUrl: 'http://127.0.0.1:1234' })
+      .route('GET', '/translate/settings', { baseUrl: 'http://127.0.0.1:1234' });
+    const view = renderWidget(notesWidget, { agent });
+    await waitFor(() => expect(agent.requests.some((request) => request.path === '/translate/models')).toBe(true));
+    await waitFor(async () => expect((await view.storage.get<any>('translator_models'))?.items).toHaveLength(2));
+
+    await user.click(screen.getByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
+    await user.click(screen.getByRole('menuitem', { name: /Configurações do tradutor/ }));
+    // O padrão (gemma) não está instalado: aparece marcado e com aviso.
+    expect(await modelValues()).toEqual(['google/gemma-4-e4b (não instalado)', 'modelo-a (carregado)', 'modelo-b']);
+    expect(screen.getByText(/não está mais instalado no LM Studio/)).toBeInTheDocument();
+  });
+
+  it('botão de atualizar tira da lista os modelos excluídos', async () => {
+    const user = userEvent.setup();
+    const storage = new MemoryStorage();
+    await storage.set('translator', { model: 'modelo-a' });
+    let installed = [{ id: 'modelo-a', loaded: true }, { id: 'modelo-velho', loaded: false }];
+    const agent = new FakeAgentClient(true)
+      .route('GET', '/translate/models', () => ({ items: installed, baseUrl: 'http://127.0.0.1:1234' }))
+      .route('GET', '/translate/settings', { baseUrl: 'http://127.0.0.1:1234' });
+    renderWidget(notesWidget, { storage, agent });
+    await openSettings(user);
+    await waitFor(async () => expect(await modelValues()).toEqual(['modelo-a (carregado)', 'modelo-velho']));
+
+    installed = [{ id: 'modelo-a', loaded: true }];
+    await user.click(screen.getByRole('button', { name: 'Atualizar lista de modelos' }));
+    await waitFor(async () => expect(await modelValues()).toEqual(['modelo-a (carregado)']));
+    expect(screen.getByRole('status')).toHaveTextContent(/1 modelo\(s\) no LM Studio/);
+  });
+
+  it('LM Studio fechado: mantém a última lista e avisa', async () => {
+    const user = userEvent.setup();
+    const storage = new MemoryStorage();
+    await storage.set('translator', { model: 'modelo-a' });
+    await storage.set('translator_models', { items: [{ id: 'modelo-a', loaded: null }], checkedAt: 1 });
     const agent = new FakeAgentClient(true)
       .route('GET', '/translate/models', () => {
         throw new Error('O LM Studio não está respondendo');
       })
       .route('GET', '/translate/settings', { baseUrl: 'http://127.0.0.1:1234' });
-    renderWidget(notesWidget, { agent });
-    await user.click(await screen.findByRole('button', { name: 'Traduzir (seleção ou anotação)' }));
-    await user.click(screen.getByRole('menuitem', { name: /Configurações do tradutor/ }));
-    const select = (await screen.findByLabelText('Modelo')) as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['google/gemma-4-e4b', 'qwen/qwen3.5-9b']);
+    renderWidget(notesWidget, { storage, agent });
+    await openSettings(user);
+    expect(await modelValues()).toEqual(['modelo-a']);
+    expect(await screen.findByText('O LM Studio não está respondendo')).toBeInTheDocument();
   });
 });
